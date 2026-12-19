@@ -1,0 +1,300 @@
+diff --git a/android/app/src/main/kotlin/com/hoilai/mm/music/MainActivity.kt b/android/app/src/main/kotlin/com/hoilai/mm/music/MainActivity.kt
+index aa1d484..d63287a 100644
+--- a/android/app/src/main/kotlin/com/hoilai/mm/music/MainActivity.kt
++++ b/android/app/src/main/kotlin/com/hoilai/mm/music/MainActivity.kt
+@@ -20,6 +20,7 @@ import android.media.audiofx.BassBoost
+ import android.media.audiofx.Equalizer
+ import android.media.audiofx.DynamicsProcessing
+ import android.view.WindowManager
++import androidx.activity.enableEdgeToEdge
+ import androidx.core.app.ActivityCompat
+ import androidx.core.content.ContextCompat
+ import androidx.core.content.FileProvider
+@@ -89,6 +90,13 @@ class MainActivity : AudioServiceActivity() {
+         }
+     }
+ 
++    override fun onCreate(savedInstanceState: Bundle?) {
++        // 状态栏沉浸：首帧之前就让窗口内容延伸到透明状态栏下方，
++        // 避免启动时先出现一条实心状态栏再跳变。
++        enableEdgeToEdge()
++        super.onCreate(savedInstanceState)
++    }
++
+     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+         super.configureFlutterEngine(flutterEngine)
+ 
+diff --git a/android/app/src/main/res/values-night/styles.xml b/android/app/src/main/res/values-night/styles.xml
+index 06952be..718580e 100644
+--- a/android/app/src/main/res/values-night/styles.xml
++++ b/android/app/src/main/res/values-night/styles.xml
+@@ -5,6 +5,11 @@
+         <!-- Show a splash screen on the activity. Automatically removed when
+              the Flutter engine draws its first frame -->
+         <item name="android:windowBackground">@drawable/launch_background</item>
++        <!-- 状态栏沉浸：透明状态栏/导航栏，内容延伸到其下方 -->
++        <item name="android:statusBarColor">@android:color/transparent</item>
++        <item name="android:navigationBarColor">@android:color/transparent</item>
++        <item name="android:windowLightStatusBar">false</item>
++        <item name="android:windowDrawsSystemBarBackgrounds">true</item>
+     </style>
+     <!-- Theme applied to the Android Window as soon as the process has started.
+          This theme determines the color of the Android Window while your
+@@ -14,5 +19,10 @@
+          This Theme is only used starting with V2 of Flutter's Android embedding. -->
+     <style name="NormalTheme" parent="@android:style/Theme.Black.NoTitleBar">
+         <item name="android:windowBackground">?android:colorBackground</item>
++        <!-- 状态栏沉浸：透明状态栏/导航栏，内容延伸到其下方 -->
++        <item name="android:statusBarColor">@android:color/transparent</item>
++        <item name="android:navigationBarColor">@android:color/transparent</item>
++        <item name="android:windowLightStatusBar">false</item>
++        <item name="android:windowDrawsSystemBarBackgrounds">true</item>
+     </style>
+ </resources>
+diff --git a/android/app/src/main/res/values/styles.xml b/android/app/src/main/res/values/styles.xml
+index cb1ef88..994778e 100644
+--- a/android/app/src/main/res/values/styles.xml
++++ b/android/app/src/main/res/values/styles.xml
+@@ -5,6 +5,11 @@
+         <!-- Show a splash screen on the activity. Automatically removed when
+              the Flutter engine draws its first frame -->
+         <item name="android:windowBackground">@drawable/launch_background</item>
++        <!-- 状态栏沉浸：透明状态栏/导航栏，内容延伸到其下方 -->
++        <item name="android:statusBarColor">@android:color/transparent</item>
++        <item name="android:navigationBarColor">@android:color/transparent</item>
++        <item name="android:windowLightStatusBar">true</item>
++        <item name="android:windowDrawsSystemBarBackgrounds">true</item>
+     </style>
+     <!-- Theme applied to the Android Window as soon as the process has started.
+          This theme determines the color of the Android Window while your
+@@ -14,5 +19,10 @@
+          This Theme is only used starting with V2 of Flutter's Android embedding. -->
+     <style name="NormalTheme" parent="@android:style/Theme.Light.NoTitleBar">
+         <item name="android:windowBackground">?android:colorBackground</item>
++        <!-- 状态栏沉浸：透明状态栏/导航栏，内容延伸到其下方 -->
++        <item name="android:statusBarColor">@android:color/transparent</item>
++        <item name="android:navigationBarColor">@android:color/transparent</item>
++        <item name="android:windowLightStatusBar">true</item>
++        <item name="android:windowDrawsSystemBarBackgrounds">true</item>
+     </style>
+ </resources>
+diff --git a/lib/main.dart b/lib/main.dart
+index 61f020e..430fbb7 100644
+--- a/lib/main.dart
++++ b/lib/main.dart
+@@ -32,6 +32,11 @@ import 'ui/widgets/toast.dart';
+ 
+ Future<void> main() async {
+   WidgetsFlutterBinding.ensureInitialized();
++  // 状态栏沉浸（edge-to-edge）：内容绘制到透明状态栏下方，
++  // 各页面用顶部内边距避开状态栏图标，而不是把滚动区域截在状态栏下方。
++  if (Platform.isAndroid) {
++    await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
++  }
+   await LogService.instance.init();
+   await AppConfig.loadCustomBaseUrl();
+ 
+diff --git a/lib/ui/pages/app_shell.dart b/lib/ui/pages/app_shell.dart
+index 4beb6e8..473afc1 100644
+--- a/lib/ui/pages/app_shell.dart
++++ b/lib/ui/pages/app_shell.dart
+@@ -17,6 +17,7 @@ import '../../services/music_api.dart';
+ import '../widgets/liquid_glass_ui.dart';
+ import '../widgets/badge_aware_progress_ring.dart';
+ import '../widgets/mini_player.dart';
++import '../widgets/status_bar_scrim.dart';
+ import '../widgets/artwork.dart';
+ import '../widgets/car_left_player_panel.dart';
+ import '../adaptive_layout.dart';
+@@ -390,6 +391,12 @@ class _AppShellState extends State<AppShell>
+         Positioned.fill(
+           child: _LazyIndexedStack(index: portraitIndex, children: pages),
+         ),
++        const Positioned(
++          top: 0,
++          left: 0,
++          right: 0,
++          child: StatusBarScrim(),
++        ),
+         if (useNavRail)
+           Positioned(
+             left: 0,
+diff --git a/lib/ui/pages/home_page.dart b/lib/ui/pages/home_page.dart
+index 214580e..b5be712 100644
+--- a/lib/ui/pages/home_page.dart
++++ b/lib/ui/pages/home_page.dart
+@@ -629,6 +629,8 @@ class _HomePageState extends State<HomePage> {
+             builder: (context, snapshot) {
+               final data = snapshot.data ?? _cachedData;
+               return RefreshIndicator(
++                // 沉浸式状态栏下，下拉指示器从状态栏下方出现。
++                edgeOffset: MediaQuery.paddingOf(context).top,
+                 onRefresh: _refresh,
+                 child: CustomScrollView(
+                   controller: _scrollController,
+diff --git a/lib/ui/pages/library_page.dart b/lib/ui/pages/library_page.dart
+index fd45387..3bb4518 100644
+--- a/lib/ui/pages/library_page.dart
++++ b/lib/ui/pages/library_page.dart
+@@ -310,9 +310,13 @@ class _LibraryPageState extends State<LibraryPage> {
+ 
+   @override
+   Widget build(BuildContext context) {
++    // 沉浸式状态栏：滚动视口延伸到状态栏下方（top: false），
++    // 初始位置由标题的顶部内边距避开状态栏，滚动时内容从状态栏下穿过。
++    final topInset = MediaQuery.paddingOf(context).top;
+     return Stack(
+       children: [
+         SafeArea(
++          top: false,
+           bottom: false,
+           child: AnimatedBuilder(
+             // downloads / localMusic 仅在快捷卡片内使用（那里各自有局部
+@@ -332,7 +336,7 @@ class _LibraryPageState extends State<LibraryPage> {
+                   // 1. 顶部 Header
+                   SliverToBoxAdapter(
+                     child: Padding(
+-                      padding: const EdgeInsets.fromLTRB(18, 14, 12, 0),
++                      padding: EdgeInsets.fromLTRB(18, 14 + topInset, 12, 0),
+                       child: AppPageTitle(
+                         title: '我的',
+                         subtitle: '收藏与歌单',
+diff --git a/lib/ui/pages/radio_page.dart b/lib/ui/pages/radio_page.dart
+index 295610a..342d21a 100644
+--- a/lib/ui/pages/radio_page.dart
++++ b/lib/ui/pages/radio_page.dart
+@@ -19,19 +19,19 @@ class RadioPage extends StatelessWidget {
+ 
+   @override
+   Widget build(BuildContext context) {
++    // 沉浸式状态栏：见 library_page 的说明。
++    final topInset = MediaQuery.paddingOf(context).top;
+     return Stack(
+       children: [
+         SafeArea(
++          top: false,
+           bottom: false,
+           child: CustomScrollView(
+             slivers: [
+               SliverToBoxAdapter(
+                 child: Padding(
+-                  padding: const EdgeInsets.fromLTRB(18, 14, 18, 0),
+-                  child: AppPageTitle(
+-                    title: '电台',
+-                    subtitle: '按心情与场景，发现想听的电台',
+-                  ),
++                  padding: EdgeInsets.fromLTRB(18, 14 + topInset, 18, 0),
++                  child: AppPageTitle(title: '电台', subtitle: '按心情与场景，发现想听的电台'),
+                 ),
+               ),
+               SliverToBoxAdapter(
+@@ -605,7 +605,11 @@ class _RadioSkeleton extends StatelessWidget {
+         children: [
+           const _RadioSkeletonBox(width: 112, height: 24, radius: 8),
+           const SizedBox(height: 14),
+-          const _RadioSkeletonBox(width: double.infinity, height: 170, radius: 14),
++          const _RadioSkeletonBox(
++            width: double.infinity,
++            height: 170,
++            radius: 14,
++          ),
+           const SizedBox(height: 22),
+           const _RadioSkeletonBox(width: 90, height: 22, radius: 8),
+           const SizedBox(height: 12),
+@@ -730,4 +734,3 @@ class _RadioData {
+   final List<FmStation> recommended;
+   final List<FmClassGroup> groups;
+ }
+-
+diff --git a/lib/ui/pages/rank_page.dart b/lib/ui/pages/rank_page.dart
+index 176151b..ebf89a2 100644
+--- a/lib/ui/pages/rank_page.dart
++++ b/lib/ui/pages/rank_page.dart
+@@ -211,6 +211,8 @@ class _RankPageState extends State<RankPage> {
+   Widget build(BuildContext context) {
+     final bottomInset = MediaQuery.paddingOf(context).bottom;
+     final content = RefreshIndicator(
++      // 沉浸式状态栏下，刷新指示器要避开状态栏。
++      edgeOffset: MediaQuery.paddingOf(context).top,
+       onRefresh: _reloadAll,
+       child: CustomScrollView(
+         controller: _scrollController,
+@@ -338,7 +340,7 @@ class _RankPageState extends State<RankPage> {
+     );
+ 
+     if (widget.embedded) {
+-      return SafeArea(bottom: false, child: content);
++      return SafeArea(top: false, bottom: false, child: content);
+     }
+ 
+     return StatusBarOverlay(
+@@ -349,7 +351,7 @@ class _RankPageState extends State<RankPage> {
+           body: AdaptiveContentPadding(
+             child: Stack(
+               children: [
+-                SafeArea(bottom: false, child: content),
++                SafeArea(top: false, bottom: false, child: content),
+                 Positioned(
+                   left: 0,
+                   right: 0,
+@@ -367,7 +369,12 @@ class _RankPageState extends State<RankPage> {
+   Widget _buildHeader() {
+     return SliverToBoxAdapter(
+       child: Padding(
+-        padding: const EdgeInsets.fromLTRB(18, 14, 12, 0),
++        padding: EdgeInsets.fromLTRB(
++          18,
++          14 + MediaQuery.paddingOf(context).top,
++          12,
++          0,
++        ),
+         child: AppPageTitle(
+           title: '排行榜',
+           subtitle: '实时热门榜单',
+diff --git a/lib/ui/widgets/status_bar_scrim.dart b/lib/ui/widgets/status_bar_scrim.dart
+new file mode 100644
+index 0000000..b4871de
+--- /dev/null
++++ b/lib/ui/widgets/status_bar_scrim.dart
+@@ -0,0 +1,41 @@
++import 'package:flutter/material.dart';
++
++/// 状态栏渐变遮罩：内容滚动到透明状态栏下方时，
++/// 在顶部叠一层跟随页面底色的渐变，保证时间/电量等图标清晰可读。
++/// 不拦截点击；状态栏高度为 0 时不绘制。
++class StatusBarScrim extends StatelessWidget {
++  const StatusBarScrim({super.key, this.fadeExtent = 18});
++
++  /// 状态栏下方渐隐范围（dp）。
++  final double fadeExtent;
++
++  @override
++  Widget build(BuildContext context) {
++    final topInset = MediaQuery.paddingOf(context).top;
++    if (topInset <= 0) return const SizedBox.shrink();
++    final isDark = Theme.of(context).brightness == Brightness.dark;
++    final base = isDark ? const Color(0xFF050506) : const Color(0xFFF7F8FA);
++    final height = topInset + fadeExtent;
++    return IgnorePointer(
++      child: SizedBox(
++        height: height,
++        width: double.infinity,
++        child: DecoratedBox(
++          decoration: BoxDecoration(
++            gradient: LinearGradient(
++              begin: Alignment.topCenter,
++              end: Alignment.bottomCenter,
++              colors: [
++                base.withValues(alpha: .92),
++                base.withValues(alpha: .70),
++                base.withValues(alpha: .28),
++                base.withValues(alpha: 0),
++              ],
++              stops: [0, topInset / height, (topInset + fadeExtent * .6) / height, 1],
++            ),
++          ),
++        ),
++      ),
++    );
++  }
++}

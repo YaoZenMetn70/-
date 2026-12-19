@@ -1,0 +1,47 @@
+name: Build immersive APK
+on:
+  push:
+    branches: [master]
+    paths:
+      - '.github/workflows/build-immersive.yml'
+      - 'immersive-statusbar.patch'
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Clone upstream v4.0.0 and apply patch
+        run: |
+          git clone --depth 1 --branch v4.0.0 https://github.com/umr-xiaomai/kgka_Music_hl.git src
+          cd src && git apply ../immersive-statusbar.patch && git diff --stat
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: '3.47.2'
+          cache: true
+      - name: Build APK
+        working-directory: src
+        run: |
+          flutter config --no-analytics
+          flutter pub get
+          flutter build apk --release --target-platform android-arm64
+          cp build/app/outputs/flutter-apk/app-release.apk ../kgmusic_android_v4.0.0_immersive.apk
+          ls -lh ../kgmusic_android_v4.0.0_immersive.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kgmusic-immersive-apk
+          path: kgmusic_android_v4.0.0_immersive.apk
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete immersive-v4.0.0 --yes --cleanup-tag || true
+          gh release create immersive-v4.0.0 kgmusic_android_v4.0.0_immersive.apk --title "KA-Music v4.0.0 沉浸状态栏" --notes "状态栏透明沉浸 + 渐变遮罩。签名与原版不同，覆盖安装可能失败，需先卸载原版（会清除本地数据）。"

@@ -109,10 +109,18 @@ index 61f020e..430fbb7 100644
    await AppConfig.loadCustomBaseUrl();
  
 diff --git a/lib/services/music_audio_handler.dart b/lib/services/music_audio_handler.dart
-index 28d7059..776d8cd 100644
+index 28d7059..5132cca 100644
 --- a/lib/services/music_audio_handler.dart
 +++ b/lib/services/music_audio_handler.dart
-@@ -481,9 +481,13 @@ class MusicAudioHandler extends BaseAudioHandler
+@@ -468,6 +468,7 @@ class MusicAudioHandler extends BaseAudioHandler
+   /// 事件会重新触发）；拒绝原因写入日志供定位。
+   @override
+   Future<void> play({PlayOrigin origin = PlayOrigin.systemMedia}) async {
++    debugPrint('[KA Music][transport] play() called origin=${origin.name} playing=${audioPlayer.playing}');
+     await _play(origin, internal: false);
+   }
+ 
+@@ -481,9 +482,13 @@ class MusicAudioHandler extends BaseAudioHandler
  
    Future<void> _play(PlayOrigin origin, {required bool internal}) async {
      await _gateReady?.call();
@@ -127,7 +135,7 @@ index 28d7059..776d8cd 100644
        if (decision != PlayDecision.allow) {
          debugPrint(
            '[KA Music][gate] handler.play(${origin.name}) -> ${decision.name}',
-@@ -491,7 +495,6 @@ class MusicAudioHandler extends BaseAudioHandler
+@@ -491,7 +496,6 @@ class MusicAudioHandler extends BaseAudioHandler
          return;
        }
      }
@@ -135,7 +143,7 @@ index 28d7059..776d8cd 100644
      final sessionId = ++_playSessionId;
      Object? lastError;
  
-@@ -569,6 +572,25 @@ class MusicAudioHandler extends BaseAudioHandler
+@@ -569,8 +573,29 @@ class MusicAudioHandler extends BaseAudioHandler
      }
    }
  
@@ -144,6 +152,7 @@ index 28d7059..776d8cd 100644
 +  /// 这里直接按引擎真实状态切换。
 +  @override
 +  Future<void> click([MediaButton button = MediaButton.media]) async {
++    debugPrint('[KA Music][transport] click($button) playing=${audioPlayer.playing}');
 +    switch (button) {
 +      case MediaButton.media:
 +        if (audioPlayer.playing) {
@@ -160,7 +169,10 @@ index 28d7059..776d8cd 100644
 +
    @override
    Future<void> pause({bool userInitiated = true}) async {
++    debugPrint('[KA Music][transport] pause() userInitiated=$userInitiated playing=${audioPlayer.playing}');
      if (userInitiated) _onPause?.call();
+     _playSessionId++;
+     await audioPlayer.pause();
 diff --git a/lib/ui/app_theme.dart b/lib/ui/app_theme.dart
 index 16a0c59..7dbed5d 100644
 --- a/lib/ui/app_theme.dart

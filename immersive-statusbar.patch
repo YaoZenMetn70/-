@@ -130,7 +130,7 @@ index 61f020e..e73d74a 100644
    );
  
 diff --git a/lib/services/music_audio_handler.dart b/lib/services/music_audio_handler.dart
-index 28d7059..5132cca 100644
+index 28d7059..1256d95 100644
 --- a/lib/services/music_audio_handler.dart
 +++ b/lib/services/music_audio_handler.dart
 @@ -468,6 +468,7 @@ class MusicAudioHandler extends BaseAudioHandler
@@ -194,6 +194,18 @@ index 28d7059..5132cca 100644
      if (userInitiated) _onPause?.call();
      _playSessionId++;
      await audioPlayer.pause();
+@@ -626,6 +651,11 @@ class MusicAudioHandler extends BaseAudioHandler
+         if (favoriteControl != null) favoriteControl,
+       ],
+       systemActions: const {
++        MediaAction.play,
++        MediaAction.pause,
++        MediaAction.playPause,
++        MediaAction.skipToNext,
++        MediaAction.skipToPrevious,
+         MediaAction.seek,
+         MediaAction.seekBackward,
+         MediaAction.seekForward,
 diff --git a/lib/ui/app_theme.dart b/lib/ui/app_theme.dart
 index 16a0c59..7dbed5d 100644
 --- a/lib/ui/app_theme.dart

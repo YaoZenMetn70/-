@@ -1,3 +1,15 @@
+diff --git a/android/app/src/main/AndroidManifest.xml b/android/app/src/main/AndroidManifest.xml
+index 6e4a339..0647fff 100644
+--- a/android/app/src/main/AndroidManifest.xml
++++ b/android/app/src/main/AndroidManifest.xml
+@@ -5,6 +5,7 @@
+     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
++    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
 diff --git a/android/app/src/main/kotlin/com/hoilai/mm/music/MainActivity.kt b/android/app/src/main/kotlin/com/hoilai/mm/music/MainActivity.kt
 index aa1d484..6fdd561 100644
 --- a/android/app/src/main/kotlin/com/hoilai/mm/music/MainActivity.kt
@@ -93,7 +105,7 @@ index 04462d1..17fe55c 100644
      _persistDisconnectPause(false);
    }
 diff --git a/lib/main.dart b/lib/main.dart
-index 61f020e..ad7f408 100644
+index 61f020e..e73d74a 100644
 --- a/lib/main.dart
 +++ b/lib/main.dart
 @@ -32,6 +32,11 @@ import 'ui/widgets/toast.dart';
@@ -108,13 +120,12 @@ index 61f020e..ad7f408 100644
    await LogService.instance.init();
    await AppConfig.loadCustomBaseUrl();
  
-@@ -43,6 +48,9 @@ Future<void> main() async {
+@@ -43,6 +48,8 @@ Future<void> main() async {
        androidNotificationChannelId: 'kgka_music_hl.playback',
        androidNotificationChannelName: 'KA Music 播放控制',
        androidStopForegroundOnPause: false,
-+      // 暂停后保持常驻通知+前台服务，防止 realme/ColorOS
-+      // 在锁屏暂停后冻结进程，导致媒体会话 PLAY 指令送不到 app。
-+      androidNotificationOngoing: true,
++      androidNotificationIcon: 'mipmap/ic_launcher',
++      androidResumeOnClick: true,
      ),
    );
  

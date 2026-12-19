@@ -6,7 +6,7 @@ index aa1d484..d63287a 100644
  import android.media.audiofx.Equalizer
  import android.media.audiofx.DynamicsProcessing
  import android.view.WindowManager
-+import androidx.activity.enableEdgeToEdge
++import androidx.core.view.WindowCompat
  import androidx.core.app.ActivityCompat
  import androidx.core.content.ContextCompat
  import androidx.core.content.FileProvider
@@ -17,7 +17,7 @@ index aa1d484..d63287a 100644
 +    override fun onCreate(savedInstanceState: Bundle?) {
 +        // 状态栏沉浸：首帧之前就让窗口内容延伸到透明状态栏下方，
 +        // 避免启动时先出现一条实心状态栏再跳变。
-+        enableEdgeToEdge()
++        WindowCompat.setDecorFitsSystemWindows(window, false)
 +        super.onCreate(savedInstanceState)
 +    }
 +

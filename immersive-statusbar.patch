@@ -340,3 +340,32 @@ index 04462d1..17fe55c 100644
      _restoreDuckedVolume();
      _persistDisconnectPause(false);
    }
+diff --git a/lib/services/music_audio_handler.dart b/lib/services/music_audio_handler.dart
+--- a/lib/services/music_audio_handler.dart
++++ b/lib/services/music_audio_handler.dart
+@@ -569,6 +572,25 @@ class MusicAudioHandler extends BaseAudioHandler
+     }
+   }
+ 
++  /// 锁屏/媒体中心播放键走 MediaButton click，默认实现按
++  /// playbackState.playing 判断方向，状态滞后时会误判为暂停。
++  /// 这里直接按引擎真实状态切换。
++  @override
++  Future<void> click([MediaButton button = MediaButton.media]) async {
++    switch (button) {
++      case MediaButton.media:
++        if (audioPlayer.playing) {
++          await pause();
++        } else {
++          await play();
++        }
++      case MediaButton.next:
++        await skipToNext();
++      case MediaButton.previous:
++        await skipToPrevious();
++    }
++  }
++
+   @override
+   Future<void> pause({bool userInitiated = true}) async {
+     if (userInitiated) _onPause?.call();

@@ -298,3 +298,31 @@ index 0000000..b4871de
 +    );
 +  }
 +}
+diff --git a/lib/services/music_audio_handler.dart b/lib/services/music_audio_handler.dart
+index 28d7059..16c96c8 100644
+--- a/lib/services/music_audio_handler.dart
++++ b/lib/services/music_audio_handler.dart
+@@ -481,9 +481,13 @@ class MusicAudioHandler extends BaseAudioHandler
+ 
+   Future<void> _play(PlayOrigin origin, {required bool internal}) async {
+     await _gateReady?.call();
++    // 锁屏/通知栏/耳机键的 PLAY 是用户显式操作：先清暂停挂起，
++    // 并按 userTap 过闸门。否则暂停后焦点被记为永久丢失，
++    // systemMedia 会被闸门 deny，表现为锁屏只能暂停不能播放。
++    if (!internal) _onPlay?.call();
+     final gate = _gateDecide;
+     if (gate != null) {
+-      final decision = gate(origin);
++      final decision = gate(internal ? origin : PlayOrigin.userTap);
+       if (decision != PlayDecision.allow) {
+         debugPrint(
+           '[KA Music][gate] handler.play(${origin.name}) -> ${decision.name}',
+@@ -491,7 +495,6 @@ class MusicAudioHandler extends BaseAudioHandler
+         return;
+       }
+     }
+-    if (!internal && origin == PlayOrigin.userTap) _onPlay?.call();
+     final sessionId = ++_playSessionId;
+     Object? lastError;
+
+ 

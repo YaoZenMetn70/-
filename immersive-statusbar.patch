@@ -326,3 +326,17 @@ index 28d7059..16c96c8 100644
      Object? lastError;
 
  
+diff --git a/lib/controllers/player_controller.dart b/lib/controllers/player_controller.dart
+index 04462d1..17fe55c 100644
+--- a/lib/controllers/player_controller.dart
++++ b/lib/controllers/player_controller.dart
+@@ -2349,6 +2349,9 @@ class PlayerController extends ChangeNotifier {
+     // 清除断连/用户暂停挂起；焦点阶段若被永久抢占，由随后
+     // handler.play 内的 setActive(true) 重新申请并恢复。
+     _guard.recordUserPlay();
++    // 锁屏暂停后焦点可能被记为 transient/permanent，外部 PLAY
++    // 若不清焦点会被闸门 defer/deny 且无人重试，表现为按播放没反应。
++    _guard.clearFocus();
+     _restoreDuckedVolume();
+     _persistDisconnectPause(false);
+   }

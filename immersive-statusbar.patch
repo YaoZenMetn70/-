@@ -1,5 +1,5 @@
 diff --git a/android/app/src/main/kotlin/com/hoilai/mm/music/MainActivity.kt b/android/app/src/main/kotlin/com/hoilai/mm/music/MainActivity.kt
-index aa1d484..d63287a 100644
+index aa1d484..6fdd561 100644
 --- a/android/app/src/main/kotlin/com/hoilai/mm/music/MainActivity.kt
 +++ b/android/app/src/main/kotlin/com/hoilai/mm/music/MainActivity.kt
 @@ -20,6 +20,7 @@ import android.media.audiofx.BassBoost
@@ -78,6 +78,20 @@ index cb1ef88..994778e 100644
 +        <item name="android:windowDrawsSystemBarBackgrounds">true</item>
      </style>
  </resources>
+diff --git a/lib/controllers/player_controller.dart b/lib/controllers/player_controller.dart
+index 04462d1..17fe55c 100644
+--- a/lib/controllers/player_controller.dart
++++ b/lib/controllers/player_controller.dart
+@@ -2349,6 +2349,9 @@ class PlayerController extends ChangeNotifier {
+     // 清除断连/用户暂停挂起；焦点阶段若被永久抢占，由随后
+     // handler.play 内的 setActive(true) 重新申请并恢复。
+     _guard.recordUserPlay();
++    // 锁屏暂停后焦点可能被记为 transient/permanent，外部 PLAY
++    // 若不清焦点会被闸门 defer/deny 且无人重试，表现为按播放没反应。
++    _guard.clearFocus();
+     _restoreDuckedVolume();
+     _persistDisconnectPause(false);
+   }
 diff --git a/lib/main.dart b/lib/main.dart
 index 61f020e..430fbb7 100644
 --- a/lib/main.dart
@@ -94,8 +108,475 @@ index 61f020e..430fbb7 100644
    await LogService.instance.init();
    await AppConfig.loadCustomBaseUrl();
  
+diff --git a/lib/services/music_audio_handler.dart b/lib/services/music_audio_handler.dart
+index 28d7059..776d8cd 100644
+--- a/lib/services/music_audio_handler.dart
++++ b/lib/services/music_audio_handler.dart
+@@ -481,9 +481,13 @@ class MusicAudioHandler extends BaseAudioHandler
+ 
+   Future<void> _play(PlayOrigin origin, {required bool internal}) async {
+     await _gateReady?.call();
++    // 锁屏/通知栏/耳机键的 PLAY 是用户显式操作：先清暂停挂起，
++    // 并按 userTap 过闸门。否则暂停后焦点被记为永久丢失，
++    // systemMedia 会被闸门 deny，表现为锁屏只能暂停不能播放。
++    if (!internal) _onPlay?.call();
+     final gate = _gateDecide;
+     if (gate != null) {
+-      final decision = gate(origin);
++      final decision = gate(internal ? origin : PlayOrigin.userTap);
+       if (decision != PlayDecision.allow) {
+         debugPrint(
+           '[KA Music][gate] handler.play(${origin.name}) -> ${decision.name}',
+@@ -491,7 +495,6 @@ class MusicAudioHandler extends BaseAudioHandler
+         return;
+       }
+     }
+-    if (!internal && origin == PlayOrigin.userTap) _onPlay?.call();
+     final sessionId = ++_playSessionId;
+     Object? lastError;
+ 
+@@ -569,6 +572,25 @@ class MusicAudioHandler extends BaseAudioHandler
+     }
+   }
+ 
++  /// 锁屏/媒体中心播放键走 MediaButton click，默认实现按
++  /// playbackState.playing 判断方向，状态滞后时会误判为暂停。
++  /// 这里直接按引擎真实状态切换。
++  @override
++  Future<void> click([MediaButton button = MediaButton.media]) async {
++    switch (button) {
++      case MediaButton.media:
++        if (audioPlayer.playing) {
++          await pause();
++        } else {
++          await play();
++        }
++      case MediaButton.next:
++        await skipToNext();
++      case MediaButton.previous:
++        await skipToPrevious();
++    }
++  }
++
+   @override
+   Future<void> pause({bool userInitiated = true}) async {
+     if (userInitiated) _onPause?.call();
+diff --git a/lib/ui/app_theme.dart b/lib/ui/app_theme.dart
+index 16a0c59..7dbed5d 100644
+--- a/lib/ui/app_theme.dart
++++ b/lib/ui/app_theme.dart
+@@ -3,16 +3,17 @@ import 'package:flutter/services.dart';
+ 
+ import 'design_tokens.dart';
+ 
+-/// KA Music 的全局视觉基线。
++/// KA Music 的全局视觉基线：小米澎湃 OS（HyperOS / Miuix）风格。
+ ///
+-/// 结构跟随 Levyra Deepsound 的留白与层级，控件采用 BitChord 的
+-/// 中性底色、胶囊分段、细描边和克制圆角。主题只提供视觉 token，
++/// 浅灰底 + 白色大圆角卡片、澎湃蓝强调色、无描边靠色块分层；
++/// 深色为纯黑底 + 深灰卡片。主题只提供视觉 token，
+ /// 页面功能与导航关系仍由各自页面负责。
+ class AppTheme {
+-  static const blue = Color(0xFF2B6DE5);
++  /// 澎湃蓝（Miuix primary）。
++  static const blue = Color(0xFF3482FF);
+   static const musicRed = Color(0xFFFF2D55);
+-  static const _lightAccent = Color(0xFF2B6DE5);
+-  static const _darkAccent = Color(0xFFB7CEFF);
++  static const _lightAccent = Color(0xFF3482FF);
++  static const _darkAccent = Color(0xFF3482FF);
+ 
+   static ThemeData light({
+     Color? seedColor,
+@@ -46,12 +47,11 @@ class AppTheme {
+       seedColor: seedColor,
+       brightness: brightness,
+     );
+-    final effectivePrimary = isDark
+-        ? Color.lerp(seedColor, Colors.white, .28)!
+-        : seedColor;
++    // 澎湃蓝在深浅色下保持同一色相，不做 Material 式提亮。
++    final effectivePrimary = seedColor;
+     final scheme = generatedScheme.copyWith(
+       primary: effectivePrimary,
+-      onPrimary: isDark ? const Color(0xFF071022) : Colors.white,
++      onPrimary: Colors.white,
+       primaryContainer: isDark
+           ? Color.lerp(seedColor, Colors.black, .55)!
+           : Color.lerp(seedColor, Colors.white, .82)!,
+@@ -62,30 +62,30 @@ class AppTheme {
+       onSecondary: generatedScheme.onSecondary,
+       tertiary: isDark ? const Color(0xFF9ED7B2) : const Color(0xFF287A4B),
+       error: isDark ? const Color(0xFFFF8191) : const Color(0xFFD9455F),
+-      surface: isDark ? const Color(0xFF0D0D0F) : Colors.white,
+-      onSurface: isDark ? Colors.white : const Color(0xFF111216),
++      // 澎湃分层：浅色灰底托白卡，深色纯黑底托深灰卡；描边压到
++      // 近乎不可见，分层靠底色差而不是边框。
++      surface: isDark ? const Color(0xFF1C1C1E) : Colors.white,
++      onSurface: isDark ? Colors.white : const Color(0xFF1A1A1A),
+       onSurfaceVariant: isDark
+-          ? const Color(0xFF96969E)
+-          : const Color(0xFF6F7178),
+-      surfaceContainerLowest: isDark
+-          ? const Color(0xFF050506)
+-          : const Color(0xFFF7F8FA),
++          ? const Color(0xFF98989F)
++          : const Color(0xFF8A8A8E),
++      surfaceContainerLowest: isDark ? Colors.black : const Color(0xFFF5F5F7),
+       surfaceContainerLow: isDark
+-          ? const Color(0xFF111113)
+-          : const Color(0xFFF0F2F5),
++          ? const Color(0xFF161618)
++          : const Color(0xFFF0F0F2),
+       surfaceContainer: isDark
+-          ? const Color(0xFF151517)
+-          : const Color(0xFFE9ECF1),
++          ? const Color(0xFF242426)
++          : const Color(0xFFECECF0),
+       surfaceContainerHigh: isDark
+-          ? const Color(0xFF1B1B1E)
+-          : const Color(0xFFE3E7ED),
++          ? const Color(0xFF2C2C2E)
++          : const Color(0xFFE4E4EA),
+       surfaceContainerHighest: isDark
+-          ? const Color(0xFF232327)
+-          : const Color(0xFFDCE2EA),
+-      outline: isDark ? const Color(0xFF52545C) : const Color(0xFFBFC5CF),
++          ? const Color(0xFF3A3A3C)
++          : const Color(0xFFDCDCE2),
++      outline: isDark ? const Color(0xFF48484A) : const Color(0xFFC7C7CC),
+       outlineVariant: isDark
+-          ? const Color(0xFF2B2C31)
+-          : const Color(0xFFE3E7ED),
++          ? const Color(0x14FFFFFF)
++          : const Color(0x0F000000),
+       shadow: Colors.black,
+       scrim: Colors.black,
+       inverseSurface: isDark
+@@ -101,7 +101,7 @@ class AppTheme {
+       colorScheme: scheme,
+       scaffoldBackgroundColor: transparentBackground
+           ? Colors.transparent
+-          : (isDark ? const Color(0xFF050506) : const Color(0xFFF7F8FA)),
++          : (isDark ? Colors.black : const Color(0xFFF5F5F7)),
+       canvasColor: scheme.surfaceContainerLowest,
+       shadowColor: Colors.black.withValues(alpha: isDark ? .42 : .12),
+       dividerColor: scheme.outlineVariant,
+@@ -134,29 +134,29 @@ class AppTheme {
+             fontWeight: FontWeight.w700,
+           ),
+           titleMedium: const TextStyle(
+-            fontSize: 18,
++            fontSize: 17,
+             height: 1.35,
+-            fontWeight: FontWeight.w700,
++            fontWeight: FontWeight.w600,
+           ),
+           titleLarge: const TextStyle(
+-            fontSize: 21,
++            fontSize: 20,
+             height: 1.3,
+-            fontWeight: FontWeight.w800,
++            fontWeight: FontWeight.w600,
+           ),
+           headlineSmall: const TextStyle(
+             fontSize: 24,
+             height: 1.2,
+-            fontWeight: FontWeight.w800,
++            fontWeight: FontWeight.w600,
+           ),
+           headlineMedium: const TextStyle(
+-            fontSize: 30,
++            fontSize: 28,
+             height: 1.14,
+-            fontWeight: FontWeight.w800,
++            fontWeight: FontWeight.w600,
+           ),
+           displaySmall: const TextStyle(
+-            fontSize: 34,
++            fontSize: 32,
+             height: 1.08,
+-            fontWeight: FontWeight.w800,
++            fontWeight: FontWeight.w600,
+           ),
+         )
+         .apply(bodyColor: scheme.onSurface, displayColor: scheme.onSurface);
+@@ -173,7 +173,7 @@ class AppTheme {
+         titleSpacing: 20,
+         titleTextStyle: textTheme.titleLarge?.copyWith(
+           color: scheme.onSurface,
+-          fontWeight: FontWeight.w800,
++          fontWeight: FontWeight.w600,
+         ),
+         iconTheme: IconThemeData(color: scheme.onSurface, size: 22),
+         systemOverlayStyle: SystemUiOverlayStyle(
+@@ -181,8 +181,8 @@ class AppTheme {
+           statusBarBrightness: isDark ? Brightness.dark : Brightness.light,
+           statusBarIconBrightness: isDark ? Brightness.light : Brightness.dark,
+           systemNavigationBarColor: isDark
+-              ? const Color(0xFF050506)
+-              : const Color(0xFFF7F8FA),
++              ? Colors.black
++              : const Color(0xFFF5F5F7),
+           systemNavigationBarIconBrightness: isDark
+               ? Brightness.light
+               : Brightness.dark,
+@@ -206,7 +206,6 @@ class AppTheme {
+         surfaceTintColor: Colors.transparent,
+         shape: RoundedRectangleBorder(
+           borderRadius: BorderRadius.circular(AppRadius.lg),
+-          side: BorderSide(color: scheme.outlineVariant),
+         ),
+       ),
+       filledButtonTheme: FilledButtonThemeData(
+@@ -239,23 +238,23 @@ class AppTheme {
+       ),
+       inputDecorationTheme: InputDecorationTheme(
+         filled: true,
+-        fillColor: isDark ? const Color(0xFF19191C) : const Color(0xFFF0F2F5),
++        fillColor: isDark ? const Color(0xFF242426) : const Color(0xFFECECF0),
+         hintStyle: TextStyle(color: scheme.onSurfaceVariant),
+         contentPadding: const EdgeInsets.symmetric(
+           horizontal: 16,
+           vertical: 13,
+         ),
+         border: OutlineInputBorder(
+-          borderRadius: BorderRadius.circular(AppRadius.lg),
++          borderRadius: BorderRadius.circular(AppRadius.md),
+           borderSide: BorderSide.none,
+         ),
+         enabledBorder: OutlineInputBorder(
+-          borderRadius: BorderRadius.circular(AppRadius.lg),
+-          borderSide: BorderSide(color: scheme.outlineVariant),
++          borderRadius: BorderRadius.circular(AppRadius.md),
++          borderSide: BorderSide.none,
+         ),
+         focusedBorder: OutlineInputBorder(
+-          borderRadius: BorderRadius.circular(AppRadius.lg),
+-          borderSide: BorderSide(color: scheme.primary, width: 1.3),
++          borderRadius: BorderRadius.circular(AppRadius.md),
++          borderSide: BorderSide.none,
+         ),
+         errorBorder: OutlineInputBorder(
+           borderRadius: BorderRadius.circular(AppRadius.lg),
+@@ -266,10 +265,10 @@ class AppTheme {
+         elevation: 0,
+         pressElevation: 0,
+         backgroundColor: isDark
+-            ? const Color(0xFF19191C)
+-            : const Color(0xFFF0F2F5),
+-        selectedColor: scheme.primary.withValues(alpha: isDark ? .22 : .12),
+-        side: BorderSide(color: scheme.outlineVariant),
++            ? const Color(0xFF242426)
++            : const Color(0xFFECECF0),
++        selectedColor: scheme.primary.withValues(alpha: isDark ? .28 : .14),
++        side: BorderSide.none,
+         shape: const StadiumBorder(),
+         labelStyle: textTheme.labelMedium?.copyWith(color: scheme.onSurface),
+         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+@@ -287,9 +286,9 @@ class AppTheme {
+         backgroundColor: scheme.surface,
+         surfaceTintColor: Colors.transparent,
+         modalBackgroundColor: scheme.surface,
+-        modalBarrierColor: Colors.black.withValues(alpha: .56),
++        modalBarrierColor: Colors.black.withValues(alpha: .45),
+         showDragHandle: true,
+-        dragHandleColor: scheme.outline,
++        dragHandleColor: scheme.surfaceContainerHighest,
+         shape: const RoundedRectangleBorder(
+           borderRadius: BorderRadius.vertical(
+             top: Radius.circular(AppRadius.xl),
+@@ -301,8 +300,88 @@ class AppTheme {
+         surfaceTintColor: Colors.transparent,
+         shape: RoundedRectangleBorder(
+           borderRadius: BorderRadius.circular(AppRadius.xl),
+-          side: BorderSide(color: scheme.outlineVariant),
+         ),
++        titleTextStyle: textTheme.titleLarge?.copyWith(color: scheme.onSurface),
++        contentTextStyle: textTheme.bodyMedium?.copyWith(
++          color: scheme.onSurfaceVariant,
++        ),
++      ),
++      // 澎湃开关：白滑块 + 蓝轨道，关态浅灰轨道、无描边。
++      switchTheme: SwitchThemeData(
++        thumbColor: const WidgetStatePropertyAll(Colors.white),
++        trackColor: WidgetStateProperty.resolveWith(
++          (states) => states.contains(WidgetState.selected)
++              ? scheme.primary
++              : (isDark ? const Color(0xFF3A3A3C) : const Color(0xFFE4E4EA)),
++        ),
++        trackOutlineColor: const WidgetStatePropertyAll(Colors.transparent),
++        trackOutlineWidth: const WidgetStatePropertyAll(0),
++      ),
++      // 澎湃滑杆：粗轨道 + 白色大滑块。
++      sliderTheme: SliderThemeData(
++        trackHeight: 6,
++        activeTrackColor: scheme.primary,
++        inactiveTrackColor: isDark
++            ? const Color(0xFF3A3A3C)
++            : const Color(0xFFE4E4EA),
++        thumbColor: Colors.white,
++        overlayColor: scheme.primary.withValues(alpha: .12),
++        thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 11),
++        overlayShape: const RoundSliderOverlayShape(overlayRadius: 20),
++        valueIndicatorColor: scheme.primary,
++      ),
++      progressIndicatorTheme: ProgressIndicatorThemeData(
++        color: scheme.primary,
++        linearTrackColor: isDark
++            ? const Color(0xFF2C2C2E)
++            : const Color(0xFFE4E4EA),
++        circularTrackColor: isDark
++            ? const Color(0xFF2C2C2E)
++            : const Color(0xFFE4E4EA),
++      ),
++      radioTheme: RadioThemeData(
++        fillColor: WidgetStateProperty.resolveWith(
++          (states) => states.contains(WidgetState.selected)
++              ? scheme.primary
++              : scheme.outline,
++        ),
++      ),
++      checkboxTheme: CheckboxThemeData(
++        fillColor: WidgetStateProperty.resolveWith(
++          (states) => states.contains(WidgetState.selected)
++              ? scheme.primary
++              : Colors.transparent,
++        ),
++        side: BorderSide(color: scheme.outline, width: 1.5),
++        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
++      ),
++      tabBarTheme: TabBarThemeData(
++        labelColor: scheme.onSurface,
++        unselectedLabelColor: scheme.onSurfaceVariant,
++        labelStyle: textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w600),
++        unselectedLabelStyle: textTheme.titleSmall?.copyWith(
++          fontWeight: FontWeight.w500,
++        ),
++        indicatorColor: scheme.primary,
++        indicatorSize: TabBarIndicatorSize.label,
++        dividerColor: Colors.transparent,
++      ),
++      popupMenuTheme: PopupMenuThemeData(
++        color: scheme.surface,
++        surfaceTintColor: Colors.transparent,
++        elevation: 6,
++        shape: RoundedRectangleBorder(
++          borderRadius: BorderRadius.circular(AppRadius.md),
++        ),
++        textStyle: textTheme.bodyMedium?.copyWith(color: scheme.onSurface),
++      ),
++      expansionTileTheme: ExpansionTileThemeData(
++        iconColor: scheme.onSurfaceVariant,
++        collapsedIconColor: scheme.onSurfaceVariant,
++        textColor: scheme.onSurface,
++        collapsedTextColor: scheme.onSurface,
++        shape: const Border(),
++        collapsedShape: const Border(),
+       ),
+       navigationRailTheme: NavigationRailThemeData(
+         backgroundColor: scheme.surfaceContainerLowest,
+@@ -345,7 +424,7 @@ class AppTheme {
+             : const Color(0xFF15161A),
+         contentTextStyle: textTheme.bodyMedium?.copyWith(color: Colors.white),
+         shape: RoundedRectangleBorder(
+-          borderRadius: BorderRadius.circular(AppRadius.md),
++          borderRadius: BorderRadius.circular(AppRadius.lg),
+         ),
+       ),
+       tooltipTheme: TooltipThemeData(
+diff --git a/lib/ui/design_tokens.dart b/lib/ui/design_tokens.dart
+index 840fd40..d7b3515 100644
+--- a/lib/ui/design_tokens.dart
++++ b/lib/ui/design_tokens.dart
+@@ -1,14 +1,15 @@
+ import 'package:flutter/material.dart';
+ 
+ /// 全局设计规范 Token：圆角 / 间距 / 阴影。
+-/// 新代码请优先使用这里定义的常量，避免散落魔法数值。
++/// 圆角跟随小米澎湃 OS（HyperOS / Miuix）：卡片 16~20dp 大圆角、
++/// 弹窗与底部抽屉 24dp 以上，整体比 Material 默认更圆润。
+ abstract final class AppRadius {
+-  static const double xs = 6;
+-  static const double sm = 8;
+-  static const double md = 12;
+-  static const double lg = 16;
+-  static const double xl = 20;
+-  static const double xxl = 24;
++  static const double xs = 8;
++  static const double sm = 10;
++  static const double md = 14;
++  static const double lg = 18;
++  static const double xl = 24;
++  static const double xxl = 28;
+   static const double pill = 999;
+ }
+ 
+@@ -24,7 +25,7 @@ abstract final class AppSpacing {
+ abstract final class AppShadow {
+   /// 常规面板阴影：保持克制，避免卡片漂浮感。
+   static const List<BoxShadow> card = [
+-    BoxShadow(color: Color(0x12000000), blurRadius: 18, offset: Offset(0, 6)),
++    BoxShadow(color: Color(0x0A000000), blurRadius: 16, offset: Offset(0, 4)),
+   ];
+ 
+   /// 悬浮导航、播放器等高层组件的深阴影。
+diff --git a/lib/ui/pages/about_page.dart b/lib/ui/pages/about_page.dart
+index 56fdc4e..a8c6dfe 100644
+--- a/lib/ui/pages/about_page.dart
++++ b/lib/ui/pages/about_page.dart
+@@ -94,7 +94,7 @@ class _AboutPageState extends State<AboutPage> {
+                                 Text(
+                                   AppConfig.appName,
+                                   style: Theme.of(context).textTheme.titleLarge
+-                                      ?.copyWith(fontWeight: FontWeight.w800),
++                                      ?.copyWith(fontWeight: FontWeight.w600),
+                                 ),
+                                 const SizedBox(height: 4),
+                                 Text(
+@@ -283,7 +283,7 @@ class _InfoLinkRow extends StatelessWidget {
+                 overflow: TextOverflow.ellipsis,
+                 style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                   color: colorScheme.primary,
+-                  fontWeight: FontWeight.w800,
++                  fontWeight: FontWeight.w600,
+                 ),
+               ),
+             ),
+@@ -401,7 +401,7 @@ class _VersionCardState extends State<_VersionCard> {
+                           color: isCurrent
+                               ? colorScheme.onPrimary
+                               : colorScheme.primary,
+-                          fontWeight: FontWeight.w800,
++                          fontWeight: FontWeight.w600,
+                         ),
+                       ),
+                     ),
+@@ -512,7 +512,7 @@ class _ChangelogLine extends StatelessWidget {
+       spans.add(
+         TextSpan(
+           text: match.group(1),
+-          style: const TextStyle(fontWeight: FontWeight.w800),
++          style: const TextStyle(fontWeight: FontWeight.w600),
+         ),
+       );
+       lastEnd = match.end;
+diff --git a/lib/ui/pages/album_shop_page.dart b/lib/ui/pages/album_shop_page.dart
+index fb0157a..bdce383 100644
+--- a/lib/ui/pages/album_shop_page.dart
++++ b/lib/ui/pages/album_shop_page.dart
+@@ -113,7 +113,7 @@ class _AlbumShopPageState extends State<AlbumShopPage> {
+                 pinned: true,
+                 title: const Text(
+                   '新碟上架',
+-                  style: TextStyle(fontWeight: FontWeight.w800),
++                  style: TextStyle(fontWeight: FontWeight.w600),
+                 ),
+               ),
+               SliverPadding(
 diff --git a/lib/ui/pages/app_shell.dart b/lib/ui/pages/app_shell.dart
-index 4beb6e8..473afc1 100644
+index 4beb6e8..e7286a3 100644
 --- a/lib/ui/pages/app_shell.dart
 +++ b/lib/ui/pages/app_shell.dart
 @@ -17,6 +17,7 @@ import '../../services/music_api.dart';
@@ -119,8 +600,151 @@ index 4beb6e8..473afc1 100644
          if (useNavRail)
            Positioned(
              left: 0,
+@@ -958,7 +965,6 @@ class _KaBottomDock extends StatelessWidget {
+                       color: colorScheme.surface.withValues(
+                         alpha: isLiquid ? .76 : .98,
+                       ),
+-                      border: Border.all(color: colorScheme.outlineVariant),
+                     ),
+                     child: Row(
+                       children: [
+@@ -1216,7 +1222,7 @@ class _KaDockDestination extends StatelessWidget {
+   @override
+   Widget build(BuildContext context) {
+     final colorScheme = Theme.of(context).colorScheme;
+-    final selectedColor = colorScheme.onSurface;
++    final selectedColor = colorScheme.primary;
+     final unselectedColor = colorScheme.onSurfaceVariant.withValues(alpha: .85);
+ 
+     return Expanded(
+@@ -1239,17 +1245,31 @@ class _KaDockDestination extends StatelessWidget {
+                   mainAxisSize: MainAxisSize.min,
+                   mainAxisAlignment: MainAxisAlignment.center,
+                   children: [
+-                    AnimatedSwitcher(
+-                      duration: const Duration(milliseconds: 180),
+-                      switchInCurve: Curves.easeOut,
+-                      switchOutCurve: Curves.easeIn,
+-                      transitionBuilder: (child, anim) =>
+-                          FadeTransition(opacity: anim, child: child),
+-                      child: Icon(
+-                        isSelected ? activeIcon : icon,
+-                        key: ValueKey<bool>(isSelected),
+-                        color: isSelected ? selectedColor : unselectedColor,
+-                        size: 21,
++                    AnimatedContainer(
++                      duration: const Duration(milliseconds: 220),
++                      curve: Curves.easeOutCubic,
++                      padding: const EdgeInsets.symmetric(
++                        horizontal: 14,
++                        vertical: 3,
++                      ),
++                      decoration: BoxDecoration(
++                        color: isSelected
++                            ? colorScheme.primary.withValues(alpha: .12)
++                            : Colors.transparent,
++                        borderRadius: BorderRadius.circular(AppRadius.pill),
++                      ),
++                      child: AnimatedSwitcher(
++                        duration: const Duration(milliseconds: 180),
++                        switchInCurve: Curves.easeOut,
++                        switchOutCurve: Curves.easeIn,
++                        transitionBuilder: (child, anim) =>
++                            FadeTransition(opacity: anim, child: child),
++                        child: Icon(
++                          isSelected ? activeIcon : icon,
++                          key: ValueKey<bool>(isSelected),
++                          color: isSelected ? selectedColor : unselectedColor,
++                          size: 21,
++                        ),
+                       ),
+                     ),
+                     const SizedBox(height: 2),
+@@ -1258,9 +1278,9 @@ class _KaDockDestination extends StatelessWidget {
+                       maxLines: 1,
+                       overflow: TextOverflow.ellipsis,
+                       style: TextStyle(
+-                        fontSize: 9,
++                        fontSize: 10,
+                         fontWeight: isSelected
+-                            ? FontWeight.w700
++                            ? FontWeight.w600
+                             : FontWeight.w500,
+                         color: isSelected ? selectedColor : unselectedColor,
+                         height: 1.1,
+diff --git a/lib/ui/pages/artist_detail_page.dart b/lib/ui/pages/artist_detail_page.dart
+index 2996077..649dc78 100644
+--- a/lib/ui/pages/artist_detail_page.dart
++++ b/lib/ui/pages/artist_detail_page.dart
+@@ -432,7 +432,7 @@ class _ArtistHeader extends StatelessWidget {
+                     overflow: TextOverflow.ellipsis,
+                     style: Theme.of(context).textTheme.headlineMedium?.copyWith(
+                       color: Colors.white,
+-                      fontWeight: FontWeight.w800,
++                      fontWeight: FontWeight.w600,
+                       height: 1.08,
+                     ),
+                   ),
+@@ -634,7 +634,7 @@ class _ArtistSongRow extends StatelessWidget {
+                               style: Theme.of(context).textTheme.titleSmall
+                                   ?.copyWith(
+                                     color: activeColor,
+-                                    fontWeight: FontWeight.w800,
++                                    fontWeight: FontWeight.w600,
+                                   ),
+                             )
+                           : Text(
+@@ -642,7 +642,7 @@ class _ArtistSongRow extends StatelessWidget {
+                               maxLines: 1,
+                               overflow: TextOverflow.ellipsis,
+                               style: Theme.of(context).textTheme.titleSmall
+-                                  ?.copyWith(fontWeight: FontWeight.w800),
++                                  ?.copyWith(fontWeight: FontWeight.w600),
+                             ),
+                       const SizedBox(height: 3),
+                       Text(
+diff --git a/lib/ui/pages/cloud_drive_page.dart b/lib/ui/pages/cloud_drive_page.dart
+index 79955ee..880bd34 100644
+--- a/lib/ui/pages/cloud_drive_page.dart
++++ b/lib/ui/pages/cloud_drive_page.dart
+@@ -175,7 +175,7 @@ class _CloudDrivePageState extends State<CloudDrivePage> {
+                       '云盘',
+                       style: TextStyle(
+                         fontSize: 18,
+-                        fontWeight: FontWeight.w800,
++                        fontWeight: FontWeight.w600,
+                       ),
+                     ),
+                     flexibleSpace: FlexibleSpaceBar(
+@@ -319,7 +319,7 @@ class _CloudHeader extends StatelessWidget {
+                         '我的云盘',
+                         style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                           fontSize: 20,
+-                          fontWeight: FontWeight.w800,
++                          fontWeight: FontWeight.w600,
+                         ),
+                       ),
+                       const SizedBox(height: 6),
+@@ -487,7 +487,7 @@ class _CloudSongRow extends StatelessWidget {
+                               style: Theme.of(context).textTheme.labelSmall
+                                   ?.copyWith(
+                                     color: Colors.white.withValues(alpha: .78),
+-                                    fontWeight: FontWeight.w800,
++                                    fontWeight: FontWeight.w600,
+                                     height: 1.1,
+                                   ),
+                             ),
+@@ -528,7 +528,7 @@ class _CloudSongRow extends StatelessWidget {
+                         overflow: TextOverflow.ellipsis,
+                         style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                           color: active ? activeColor : null,
+-                          fontWeight: FontWeight.w800,
++                          fontWeight: FontWeight.w600,
+                         ),
+                       ),
+                       const SizedBox(height: 3),
 diff --git a/lib/ui/pages/home_page.dart b/lib/ui/pages/home_page.dart
-index 214580e..b5be712 100644
+index 214580e..db87a60 100644
 --- a/lib/ui/pages/home_page.dart
 +++ b/lib/ui/pages/home_page.dart
 @@ -629,6 +629,8 @@ class _HomePageState extends State<HomePage> {
@@ -132,10 +756,73 @@ index 214580e..b5be712 100644
                  onRefresh: _refresh,
                  child: CustomScrollView(
                    controller: _scrollController,
+@@ -1099,7 +1101,7 @@ class _FeatureShelf extends StatelessWidget {
+                                                 .headlineMedium
+                                                 ?.copyWith(
+                                                   color: Colors.white,
+-                                                  fontWeight: FontWeight.w800,
++                                                  fontWeight: FontWeight.w600,
+                                                 ),
+                                           ),
+                                           const SizedBox(height: 7),
+@@ -1784,7 +1786,7 @@ class _RadioCardState extends State<_RadioCard> {
+                           '红心',
+                           style: TextStyle(
+                             fontSize: 20,
+-                            fontWeight: FontWeight.w900,
++                            fontWeight: FontWeight.w700,
+                             height: 1.05,
+                             color: Color(0xFF2A1A12),
+                           ),
+@@ -1801,7 +1803,7 @@ class _RadioCardState extends State<_RadioCard> {
+                       'Radio',
+                       style: TextStyle(
+                         fontSize: 20,
+-                        fontWeight: FontWeight.w900,
++                        fontWeight: FontWeight.w700,
+                         height: 1.05,
+                         color: Color(0xFF2A1A12),
+                       ),
+@@ -1904,7 +1906,7 @@ class _DiscoverySongSection extends StatelessWidget {
+                   Text(
+                     '潮流尝鲜',
+                     style: Theme.of(context).textTheme.headlineSmall?.copyWith(
+-                      fontWeight: FontWeight.w900,
++                      fontWeight: FontWeight.w700,
+                       letterSpacing: -.3,
+                     ),
+                   ),
+@@ -2205,7 +2207,7 @@ class _DiscoveryBanner extends StatelessWidget {
+                                 style: const TextStyle(
+                                   color: Colors.white,
+                                   fontSize: 26,
+-                                  fontWeight: FontWeight.w900,
++                                  fontWeight: FontWeight.w700,
+                                   height: 1.1,
+                                 ),
+                               ),
+@@ -2881,7 +2883,7 @@ class _PillCard extends StatelessWidget {
+                 Text(
+                   value,
+                   style: Theme.of(context).textTheme.bodyLarge?.copyWith(
+-                    fontWeight: FontWeight.w800,
++                    fontWeight: FontWeight.w600,
+                     color: colorScheme.onSurface,
+                   ),
+                 ),
 diff --git a/lib/ui/pages/library_page.dart b/lib/ui/pages/library_page.dart
-index fd45387..3bb4518 100644
+index fd45387..c2d9678 100644
 --- a/lib/ui/pages/library_page.dart
 +++ b/lib/ui/pages/library_page.dart
+@@ -199,7 +199,7 @@ class _LibraryPageState extends State<LibraryPage> {
+                   '排序方式',
+                   style: Theme.of(
+                     sheetContext,
+-                  ).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w900),
++                  ).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w700),
+                 ),
+                 const SizedBox(height: 12),
+                 Material(
 @@ -310,9 +310,13 @@ class _LibraryPageState extends State<LibraryPage> {
  
    @override
@@ -159,6 +846,318 @@ index fd45387..3bb4518 100644
                        child: AppPageTitle(
                          title: '我的',
                          subtitle: '收藏与歌单',
+@@ -675,7 +679,7 @@ class _UserProfileHeader extends StatelessWidget {
+                   maxLines: 1,
+                   overflow: TextOverflow.ellipsis,
+                   style: theme.textTheme.titleMedium?.copyWith(
+-                    fontWeight: FontWeight.w800,
++                    fontWeight: FontWeight.w600,
+                     fontSize: 20,
+                   ),
+                 ),
+@@ -716,7 +720,7 @@ class _UserProfileHeader extends StatelessWidget {
+                                 : '每日VIP福利',
+                             style: TextStyle(
+                               fontSize: 11,
+-                              fontWeight: FontWeight.w800,
++                              fontWeight: FontWeight.w600,
+                               color: auth.vipInfo?.hasActiveVip == true
+                                   ? const Color(0xFF4A2B00)
+                                   : colorScheme.onSurfaceVariant,
+@@ -988,7 +992,7 @@ class _QuickHubTileState extends State<_QuickHubTile> {
+                       maxLines: 1,
+                       overflow: TextOverflow.ellipsis,
+                       style: theme.textTheme.titleMedium?.copyWith(
+-                        fontWeight: FontWeight.w800,
++                        fontWeight: FontWeight.w600,
+                         fontSize: 16,
+                         color: colorScheme.onSurface,
+                       ),
+@@ -1077,7 +1081,7 @@ class _CollapsibleSection extends StatelessWidget {
+                 Text(
+                   title,
+                   style: theme.textTheme.titleMedium?.copyWith(
+-                    fontWeight: FontWeight.w900,
++                    fontWeight: FontWeight.w700,
+                     fontSize: 16,
+                   ),
+                 ),
+@@ -1153,7 +1157,7 @@ class _CloudDriveSectionItem extends StatelessWidget {
+                   Text(
+                     '云盘音乐',
+                     style: theme.textTheme.titleSmall?.copyWith(
+-                      fontWeight: FontWeight.w800,
++                      fontWeight: FontWeight.w600,
+                     ),
+                   ),
+                   const SizedBox(height: 2),
+@@ -1514,7 +1518,7 @@ class _CreatePlaylistSheetState extends State<_CreatePlaylistSheet> {
+             '创建歌单',
+             style: Theme.of(
+               context,
+-            ).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w900),
++            ).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w700),
+           ),
+           const SizedBox(height: 16),
+           TextField(
+diff --git a/lib/ui/pages/login_page.dart b/lib/ui/pages/login_page.dart
+index 289c834..0162c5b 100644
+--- a/lib/ui/pages/login_page.dart
++++ b/lib/ui/pages/login_page.dart
+@@ -518,7 +518,7 @@ class _LoginHeader extends StatelessWidget {
+           'KA Music',
+           style: textTheme.headlineMedium?.copyWith(
+             color: colorScheme.onSurface,
+-            fontWeight: FontWeight.w900,
++            fontWeight: FontWeight.w700,
+             height: 1.08,
+           ),
+         ),
+@@ -582,7 +582,7 @@ class _LoginForm extends StatelessWidget {
+               '手机号登录',
+               style: textTheme.titleLarge?.copyWith(
+                 color: colorScheme.onSurface,
+-                fontWeight: FontWeight.w800,
++                fontWeight: FontWeight.w600,
+               ),
+             ),
+             const SizedBox(height: 18),
+@@ -673,7 +673,7 @@ class _AccountSelectionSheet extends StatelessWidget {
+               '选择登录账号',
+               style: textTheme.titleLarge?.copyWith(
+                 color: colorScheme.onSurface,
+-                fontWeight: FontWeight.w900,
++                fontWeight: FontWeight.w700,
+               ),
+             ),
+             const SizedBox(height: 8),
+@@ -734,7 +734,7 @@ class _AccountOptionTile extends StatelessWidget {
+                         account.displayName.substring(0, 1),
+                         style: TextStyle(
+                           color: colorScheme.primary,
+-                          fontWeight: FontWeight.w900,
++                          fontWeight: FontWeight.w700,
+                         ),
+                       )
+                     : null,
+@@ -750,7 +750,7 @@ class _AccountOptionTile extends StatelessWidget {
+                       overflow: TextOverflow.ellipsis,
+                       style: textTheme.titleMedium?.copyWith(
+                         color: colorScheme.onSurface,
+-                        fontWeight: FontWeight.w800,
++                        fontWeight: FontWeight.w600,
+                       ),
+                     ),
+                     if (account.subtitle != null) ...[
+@@ -861,7 +861,7 @@ class _LoginTextField extends StatelessWidget {
+                   cursorColor: colorScheme.primary,
+                   style: TextStyle(
+                     color: colorScheme.onSurface,
+-                    fontWeight: FontWeight.w800,
++                    fontWeight: FontWeight.w600,
+                     fontSize: 16,
+                   ),
+                   decoration: InputDecoration(
+@@ -934,7 +934,7 @@ class _CodeButton extends StatelessWidget {
+           overflow: TextOverflow.ellipsis,
+           style: TextStyle(
+             color: enabled ? colorScheme.primary : colorScheme.onSurfaceVariant,
+-            fontWeight: FontWeight.w900,
++            fontWeight: FontWeight.w700,
+             fontSize: 12,
+           ),
+         ),
+@@ -979,7 +979,7 @@ class _PrimaryLoginButton extends StatelessWidget {
+                 style: TextStyle(
+                   color: colorScheme.onPrimary,
+                   fontSize: 16,
+-                  fontWeight: FontWeight.w900,
++                  fontWeight: FontWeight.w700,
+                 ),
+               ),
+       ),
+@@ -1026,7 +1026,7 @@ class _LoginTabBar extends StatelessWidget {
+                     color: selectedIndex == 0
+                         ? colorScheme.onSurface
+                         : colorScheme.onSurfaceVariant,
+-                    fontWeight: FontWeight.w800,
++                    fontWeight: FontWeight.w600,
+                     fontSize: 14,
+                   ),
+                 ),
+@@ -1054,7 +1054,7 @@ class _LoginTabBar extends StatelessWidget {
+                     color: selectedIndex == 1
+                         ? colorScheme.onSurface
+                         : colorScheme.onSurfaceVariant,
+-                    fontWeight: FontWeight.w800,
++                    fontWeight: FontWeight.w600,
+                     fontSize: 14,
+                   ),
+                 ),
+@@ -1155,7 +1155,7 @@ class _QrLoginForm extends StatelessWidget {
+                     '刷新二维码',
+                     style: TextStyle(
+                       color: colorScheme.onPrimary,
+-                      fontWeight: FontWeight.w800,
++                      fontWeight: FontWeight.w600,
+                       fontSize: 14,
+                     ),
+                   ),
+diff --git a/lib/ui/pages/personalization_settings_page.dart b/lib/ui/pages/personalization_settings_page.dart
+index 245dcff..4c592f3 100644
+--- a/lib/ui/pages/personalization_settings_page.dart
++++ b/lib/ui/pages/personalization_settings_page.dart
+@@ -251,7 +251,7 @@ class _ColorDot extends StatelessWidget {
+           Text(
+             label,
+             style: Theme.of(context).textTheme.labelSmall?.copyWith(
+-              fontWeight: selected ? FontWeight.w800 : FontWeight.w500,
++              fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+             ),
+           ),
+         ],
+@@ -503,7 +503,7 @@ class _FullBackgroundPreview extends StatelessWidget {
+                         Text(
+                           '背景透明度 ${(opacity * 100).round()}%',
+                           style: Theme.of(context).textTheme.titleMedium
+-                              ?.copyWith(fontWeight: FontWeight.w800),
++                              ?.copyWith(fontWeight: FontWeight.w600),
+                         ),
+                         const SizedBox(height: 8),
+                         Text(
+diff --git a/lib/ui/pages/playback_history_page.dart b/lib/ui/pages/playback_history_page.dart
+index 5c7a619..1d287bd 100644
+--- a/lib/ui/pages/playback_history_page.dart
++++ b/lib/ui/pages/playback_history_page.dart
+@@ -311,7 +311,7 @@ class _HistorySongRow extends StatelessWidget {
+                               style: Theme.of(context).textTheme.labelSmall
+                                   ?.copyWith(
+                                     color: Colors.white.withValues(alpha: .78),
+-                                    fontWeight: FontWeight.w800,
++                                    fontWeight: FontWeight.w600,
+                                     height: 1.1,
+                                   ),
+                             ),
+@@ -352,7 +352,7 @@ class _HistorySongRow extends StatelessWidget {
+                         overflow: TextOverflow.ellipsis,
+                         style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                           color: active ? activeColor : null,
+-                          fontWeight: FontWeight.w800,
++                          fontWeight: FontWeight.w600,
+                         ),
+                       ),
+                       const SizedBox(height: 3),
+@@ -467,7 +467,7 @@ class _EmptyOrError extends StatelessWidget {
+             title,
+             style: Theme.of(
+               context,
+-            ).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w800),
++            ).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w600),
+           ),
+           const SizedBox(height: 6),
+           Text(
+diff --git a/lib/ui/pages/playback_stats_page.dart b/lib/ui/pages/playback_stats_page.dart
+index 278a5b2..e043521 100644
+--- a/lib/ui/pages/playback_stats_page.dart
++++ b/lib/ui/pages/playback_stats_page.dart
+@@ -311,7 +311,7 @@ class _RankRow extends StatelessWidget {
+               '$rank',
+               textAlign: TextAlign.center,
+               style: Theme.of(context).textTheme.labelMedium?.copyWith(
+-                fontWeight: FontWeight.w800,
++                fontWeight: FontWeight.w600,
+                 color: rankColor,
+               ),
+             ),
+diff --git a/lib/ui/pages/player_page.dart b/lib/ui/pages/player_page.dart
+index 7ca7695..f39b889 100644
+--- a/lib/ui/pages/player_page.dart
++++ b/lib/ui/pages/player_page.dart
+@@ -1824,7 +1824,7 @@ class _PosterLyricPreviewState extends State<_PosterLyricPreview> {
+             textAlign: TextAlign.center,
+             style: Theme.of(context).textTheme.titleLarge?.copyWith(
+               color: Colors.white.withValues(alpha: .78),
+-              fontWeight: FontWeight.w800,
++              fontWeight: FontWeight.w600,
+               fontSize: compact ? 15 : null,
+             ),
+           ),
+@@ -2365,7 +2365,7 @@ class _LyricViewportState extends State<_LyricViewport> {
+           widget.isPreparing ? '正在准备音乐...' : '暂无歌词',
+           style: Theme.of(context).textTheme.headlineSmall?.copyWith(
+             color: Colors.white,
+-            fontWeight: FontWeight.w800,
++            fontWeight: FontWeight.w600,
+             fontSize: widget.compact ? 15 : null,
+           ),
+         ),
+@@ -2464,7 +2464,7 @@ class _LyricText extends StatelessWidget {
+           color: Colors.white,
+           fontSize: active ? 34 : 27,
+           height: 1.24,
+-          fontWeight: active ? FontWeight.w900 : FontWeight.w800,
++          fontWeight: active ? FontWeight.w700 : FontWeight.w600,
+         );
+ 
+     if (!active || line.words.isEmpty) {
+diff --git a/lib/ui/pages/playlist_detail_page.dart b/lib/ui/pages/playlist_detail_page.dart
+index 3483e8d..c8a86e6 100644
+--- a/lib/ui/pages/playlist_detail_page.dart
++++ b/lib/ui/pages/playlist_detail_page.dart
+@@ -135,7 +135,7 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
+                   '排序方式',
+                   style: Theme.of(
+                     sheetContext,
+-                  ).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w900),
++                  ).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w700),
+                 ),
+                 const SizedBox(height: 12),
+                 Material(
+@@ -1162,7 +1162,7 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
+                   '歌单操作',
+                   style: Theme.of(
+                     sheetContext,
+-                  ).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w900),
++                  ).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w700),
+                 ),
+                 const SizedBox(height: 12),
+                 Material(
+@@ -1382,7 +1382,7 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
+                                         overflow: TextOverflow.ellipsis,
+                                         style: const TextStyle(
+                                           fontSize: 17,
+-                                          fontWeight: FontWeight.w800,
++                                          fontWeight: FontWeight.w600,
+                                         ),
+                                       ),
+                                     )
+@@ -1932,7 +1932,7 @@ class _HeroHeader extends StatelessWidget {
+                 textAlign: TextAlign.center,
+                 style: TextStyle(
+                   fontSize: compact ? 17 : 20,
+-                  fontWeight: FontWeight.w800,
++                  fontWeight: FontWeight.w600,
+                   color: colorScheme.onSurface,
+                 ),
+               ),
+@@ -2161,7 +2161,7 @@ class _Actions extends StatelessWidget {
+               '已选择 $selectedCount 首',
+               style: theme.textTheme.bodyLarge?.copyWith(
+                 color: colorScheme.primary,
+-                fontWeight: FontWeight.w800,
++                fontWeight: FontWeight.w600,
+               ),
+             ),
+           ],
+@@ -2286,7 +2286,7 @@ class _PlayAllPill extends StatelessWidget {
+                     style: const TextStyle(
+                       color: Colors.white,
+                       fontSize: 14.5,
+-                      fontWeight: FontWeight.w800,
++                      fontWeight: FontWeight.w600,
+                     ),
+                   ),
+                 ],
 diff --git a/lib/ui/pages/radio_page.dart b/lib/ui/pages/radio_page.dart
 index 295610a..342d21a 100644
 --- a/lib/ui/pages/radio_page.dart
@@ -207,7 +1206,7 @@ index 295610a..342d21a 100644
  }
 -
 diff --git a/lib/ui/pages/rank_page.dart b/lib/ui/pages/rank_page.dart
-index 176151b..ebf89a2 100644
+index 176151b..16d1a35 100644
 --- a/lib/ui/pages/rank_page.dart
 +++ b/lib/ui/pages/rank_page.dart
 @@ -211,6 +211,8 @@ class _RankPageState extends State<RankPage> {
@@ -251,12 +1250,663 @@ index 176151b..ebf89a2 100644
          child: AppPageTitle(
            title: '排行榜',
            subtitle: '实时热门榜单',
+@@ -642,7 +649,7 @@ class _RankSongRow extends StatelessWidget {
+                                       color: Colors.white.withValues(
+                                         alpha: .78,
+                                       ),
+-                                      fontWeight: FontWeight.w800,
++                                      fontWeight: FontWeight.w600,
+                                       height: 1.1,
+                                     ),
+                               ),
+@@ -688,7 +695,7 @@ class _RankSongRow extends StatelessWidget {
+                           style: Theme.of(context).textTheme.titleSmall
+                               ?.copyWith(
+                                 color: active ? activeColor : null,
+-                                fontWeight: FontWeight.w800,
++                                fontWeight: FontWeight.w600,
+                               ),
+                         ),
+                         const SizedBox(height: 3),
+@@ -811,7 +818,7 @@ class _RankEmpty extends StatelessWidget {
+               textAlign: TextAlign.center,
+               style: Theme.of(
+                 context,
+-              ).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w800),
++              ).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w600),
+             ),
+             const SizedBox(height: 6),
+             Text(
+diff --git a/lib/ui/pages/search_page.dart b/lib/ui/pages/search_page.dart
+index 611d57d..a0dba2a 100644
+--- a/lib/ui/pages/search_page.dart
++++ b/lib/ui/pages/search_page.dart
+@@ -971,7 +971,7 @@ class _HighlightedKeyword extends StatelessWidget {
+             text: text.substring(index, index + keyword.length),
+             style: base?.copyWith(
+               color: colorScheme.primary,
+-              fontWeight: FontWeight.w800,
++              fontWeight: FontWeight.w600,
+             ),
+           ),
+           TextSpan(text: text.substring(index + keyword.length), style: base),
+@@ -1310,7 +1310,7 @@ class _CategoryKeywordList extends StatelessWidget {
+                         '热',
+                         style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                           color: _rankColor(rank, colorScheme),
+-                          fontWeight: FontWeight.w800,
++                          fontWeight: FontWeight.w600,
+                         ),
+                       ),
+                     ),
+@@ -1324,7 +1324,7 @@ class _CategoryKeywordList extends StatelessWidget {
+   }
+ 
+   FontWeight _rankWeight(int rank) {
+-    return rank <= 3 ? FontWeight.w900 : FontWeight.w600;
++    return rank <= 3 ? FontWeight.w700 : FontWeight.w600;
+   }
+ 
+   Color _rankColor(int rank, ColorScheme colorScheme) {
+@@ -1541,7 +1541,7 @@ class _SearchResults extends StatelessWidget {
+                                             .labelSmall
+                                             ?.copyWith(
+                                               color: colorScheme.error,
+-                                              fontWeight: FontWeight.w800,
++                                              fontWeight: FontWeight.w600,
+                                               fontSize: 10,
+                                             ),
+                                       ),
+@@ -1745,7 +1745,7 @@ class _CarHotSearchColumn extends StatelessWidget {
+         Text(
+           category.name,
+           style: Theme.of(context).textTheme.titleMedium?.copyWith(
+-            fontWeight: FontWeight.w900,
++            fontWeight: FontWeight.w700,
+             color: colorScheme.onSurface,
+           ),
+         ),
+diff --git a/lib/ui/pages/settings_page.dart b/lib/ui/pages/settings_page.dart
+index 3acbd63..f9818f7 100644
+--- a/lib/ui/pages/settings_page.dart
++++ b/lib/ui/pages/settings_page.dart
+@@ -367,7 +367,7 @@ class SettingsPage extends StatelessWidget {
+                   '启动时',
+                   style: Theme.of(
+                     sheetContext,
+-                  ).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w900),
++                  ).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w700),
+                 ),
+                 const SizedBox(height: 8),
+                 for (final item in options) ...[
+@@ -451,7 +451,7 @@ class SettingsPage extends StatelessWidget {
+                     Text(
+                       '歌词延迟',
+                       style: Theme.of(sheetContext).textTheme.titleLarge
+-                          ?.copyWith(fontWeight: FontWeight.w900),
++                          ?.copyWith(fontWeight: FontWeight.w700),
+                     ),
+                     const SizedBox(height: 4),
+                     Text(
+@@ -463,7 +463,7 @@ class SettingsPage extends StatelessWidget {
+                       child: Text(
+                         _lyricOffsetLabel(value),
+                         style: Theme.of(sheetContext).textTheme.titleMedium
+-                            ?.copyWith(fontWeight: FontWeight.w800),
++                            ?.copyWith(fontWeight: FontWeight.w600),
+                       ),
+                     ),
+                     Slider(
+@@ -796,7 +796,7 @@ class _CacheManagementSheetState extends State<_CacheManagementSheet> {
+                   child: Text(
+                     '下载文件名格式',
+                     style: Theme.of(sheetContext).textTheme.titleLarge
+-                        ?.copyWith(fontWeight: FontWeight.w900),
++                        ?.copyWith(fontWeight: FontWeight.w700),
+                   ),
+                 ),
+               ),
+@@ -823,7 +823,7 @@ class _CacheManagementSheetState extends State<_CacheManagementSheet> {
+               '缓存管理',
+               style: Theme.of(
+                 context,
+-              ).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w900),
++              ).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w700),
+             ),
+             const SizedBox(height: 16),
+             _CacheItem(
+diff --git a/lib/ui/pages/vip_info_page.dart b/lib/ui/pages/vip_info_page.dart
+index b23d16f..2d5358f 100644
+--- a/lib/ui/pages/vip_info_page.dart
++++ b/lib/ui/pages/vip_info_page.dart
+@@ -255,7 +255,7 @@ class _VipStatusCard extends StatelessWidget {
+                 Text(
+                   isVip ? 'VIP 会员已开通' : '暂未开通 VIP',
+                   style: Theme.of(context).textTheme.titleLarge?.copyWith(
+-                    fontWeight: FontWeight.w800,
++                    fontWeight: FontWeight.w600,
+                     color: foreground,
+                   ),
+                 ),
+@@ -328,7 +328,7 @@ class _DailyVipCard extends StatelessWidget {
+                     Text(
+                       '每日 VIP 福利',
+                       style: Theme.of(context).textTheme.titleSmall?.copyWith(
+-                        fontWeight: FontWeight.w800,
++                        fontWeight: FontWeight.w600,
+                       ),
+                     ),
+                     const SizedBox(height: 2),
+@@ -509,7 +509,7 @@ class _VipCalendar extends StatelessWidget {
+             textAlign: TextAlign.center,
+             style: Theme.of(
+               context,
+-            ).textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w800),
++            ).textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w600),
+           ),
+           const SizedBox(height: 10),
+           GridView.count(
+@@ -565,7 +565,7 @@ class _CalendarDay extends StatelessWidget {
+           '$day',
+           style: TextStyle(
+             color: claimed ? colorScheme.onPrimary : colorScheme.onSurface,
+-            fontWeight: claimed ? FontWeight.w800 : FontWeight.w500,
++            fontWeight: claimed ? FontWeight.w600 : FontWeight.w500,
+             fontSize: 14,
+           ),
+         ),
+diff --git a/lib/ui/widgets/app_feedback.dart b/lib/ui/widgets/app_feedback.dart
+index 3c854b2..a7b67c6 100644
+--- a/lib/ui/widgets/app_feedback.dart
++++ b/lib/ui/widgets/app_feedback.dart
+@@ -39,7 +39,7 @@ class AppEmptyState extends StatelessWidget {
+               textAlign: TextAlign.center,
+               style: Theme.of(
+                 context,
+-              ).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w800),
++              ).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w600),
+             ),
+             if (subtitle != null) ...[
+               const SizedBox(height: AppSpacing.sm),
+@@ -94,7 +94,7 @@ class AppErrorView extends StatelessWidget {
+               title,
+               style: Theme.of(
+                 context,
+-              ).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w800),
++              ).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w600),
+             ),
+             const SizedBox(height: AppSpacing.sm),
+             Text(
+diff --git a/lib/ui/widgets/app_section.dart b/lib/ui/widgets/app_section.dart
+index f3d519f..a587a24 100644
+--- a/lib/ui/widgets/app_section.dart
++++ b/lib/ui/widgets/app_section.dart
+@@ -29,8 +29,8 @@ class AppSectionHeader extends StatelessWidget {
+               Text(
+                 title,
+                 style: Theme.of(context).textTheme.titleMedium?.copyWith(
+-                  fontSize: 19,
+-                  fontWeight: FontWeight.w800,
++                  fontSize: 18,
++                  fontWeight: FontWeight.w600,
+                   color: colorScheme.onSurface,
+                   letterSpacing: 0,
+                 ),
+@@ -116,7 +116,7 @@ class AppPageTitle extends StatelessWidget {
+   }
+ }
+ 
+-/// BitChord 风中性面板：细描边、低阴影，避免卡片套卡片。
++/// 澎湃风白色大圆角卡片：无描边，靠底色差与灰底分层。
+ class AppPanel extends StatelessWidget {
+   const AppPanel({
+     super.key,
+@@ -146,7 +146,7 @@ class AppPanel extends StatelessWidget {
+       decoration: BoxDecoration(
+         color: color ?? colorScheme.surface,
+         borderRadius: radius,
+-        border: Border.all(color: borderColor ?? colorScheme.outlineVariant),
++        border: borderColor == null ? null : Border.all(color: borderColor!),
+       ),
+       child: body,
+     );
+@@ -165,9 +165,9 @@ class AppPanel extends StatelessWidget {
+                 decoration: BoxDecoration(
+                   color: color ?? colorScheme.surface,
+                   borderRadius: radius,
+-                  border: Border.all(
+-                    color: borderColor ?? colorScheme.outlineVariant,
+-                  ),
++                  border: borderColor == null
++                      ? null
++                      : Border.all(color: borderColor!),
+                 ),
+                 child: InkWell(borderRadius: radius, onTap: onTap, child: body),
+               ),
+@@ -176,7 +176,7 @@ class AppPanel extends StatelessWidget {
+   }
+ }
+ 
+-/// 黑白胶囊分段控件，替代视觉过重的 ChoiceChip / TabBar 组合。
++/// 澎湃风胶囊分段控件：灰色轨道 + 白色选中胶囊。
+ class AppSegmentedControl<T> extends StatelessWidget {
+   const AppSegmentedControl({
+     super.key,
+@@ -199,9 +199,8 @@ class AppSegmentedControl<T> extends StatelessWidget {
+     return Container(
+       padding: const EdgeInsets.all(4),
+       decoration: BoxDecoration(
+-        color: colorScheme.surfaceContainerLow,
++        color: colorScheme.surfaceContainer,
+         borderRadius: BorderRadius.circular(AppRadius.pill),
+-        border: Border.all(color: colorScheme.outlineVariant),
+       ),
+       child: Row(
+         mainAxisSize: expanded ? MainAxisSize.max : MainAxisSize.min,
+@@ -232,7 +231,11 @@ class AppSegmentedControl<T> extends StatelessWidget {
+             constraints: const BoxConstraints(minHeight: 34),
+             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+             decoration: BoxDecoration(
+-              color: isSelected ? colorScheme.surface : Colors.transparent,
++              color: isSelected
++                  ? (Theme.of(context).brightness == Brightness.dark
++                        ? colorScheme.surfaceContainerHighest
++                        : Colors.white)
++                  : Colors.transparent,
+               borderRadius: BorderRadius.circular(AppRadius.pill),
+               boxShadow: isSelected ? AppShadow.card : null,
+             ),
+@@ -245,7 +248,7 @@ class AppSegmentedControl<T> extends StatelessWidget {
+                 color: isSelected
+                     ? colorScheme.onSurface
+                     : colorScheme.onSurfaceVariant,
+-                fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
++                fontWeight: isSelected ? FontWeight.w600 : FontWeight.w500,
+               ),
+             ),
+           ),
+diff --git a/lib/ui/widgets/app_update_widgets.dart b/lib/ui/widgets/app_update_widgets.dart
+index 853e274..08cfb68 100644
+--- a/lib/ui/widgets/app_update_widgets.dart
++++ b/lib/ui/widgets/app_update_widgets.dart
+@@ -48,7 +48,7 @@ class AppUpdateBanner extends StatelessWidget {
+                   overflow: TextOverflow.ellipsis,
+                   style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                     color: colorScheme.primary,
+-                    fontWeight: FontWeight.w800,
++                    fontWeight: FontWeight.w600,
+                   ),
+                 ),
+               ),
+@@ -243,7 +243,7 @@ class _Heading extends StatelessWidget {
+         text,
+         style: Theme.of(context).textTheme.titleMedium?.copyWith(
+           fontSize: fontSize,
+-          fontWeight: FontWeight.w900,
++          fontWeight: FontWeight.w700,
+         ),
+       ),
+     );
+@@ -289,7 +289,7 @@ class _BulletLine extends StatelessWidget {
+               ordered ? '1.' : '•',
+               style: Theme.of(
+                 context,
+-              ).textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w800),
++              ).textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w600),
+             ),
+           ),
+           Expanded(
+@@ -350,7 +350,7 @@ TextSpan _inlineSpan(BuildContext context, String text, TextStyle? baseStyle) {
+       spans.add(
+         TextSpan(
+           text: token.substring(2, token.length - 2),
+-          style: const TextStyle(fontWeight: FontWeight.w900),
++          style: const TextStyle(fontWeight: FontWeight.w700),
+         ),
+       );
+     } else {
+diff --git a/lib/ui/widgets/audio_effects_sheet.dart b/lib/ui/widgets/audio_effects_sheet.dart
+index 501982a..acb369f 100644
+--- a/lib/ui/widgets/audio_effects_sheet.dart
++++ b/lib/ui/widgets/audio_effects_sheet.dart
+@@ -113,7 +113,7 @@ class _EffectTabs extends StatelessWidget {
+                         color: entry.$1 == index
+                             ? colorScheme.primary
+                             : colorScheme.onSurface,
+-                        fontWeight: FontWeight.w900,
++                        fontWeight: FontWeight.w700,
+                       ),
+                     ),
+                     const SizedBox(height: 8),
+@@ -319,7 +319,7 @@ class _EqualizerBandSlider extends StatelessWidget {
+               dbValue == 0 ? '0' : dbValue.toStringAsFixed(1),
+               style: Theme.of(
+                 context,
+-              ).textTheme.labelLarge?.copyWith(fontWeight: FontWeight.w800),
++              ).textTheme.labelLarge?.copyWith(fontWeight: FontWeight.w600),
+             ),
+           ),
+           Expanded(
+@@ -353,7 +353,7 @@ class _EqualizerBandSlider extends StatelessWidget {
+             maxLines: 1,
+             style: Theme.of(context).textTheme.titleMedium?.copyWith(
+               color: colorScheme.primary,
+-              fontWeight: FontWeight.w900,
++              fontWeight: FontWeight.w700,
+             ),
+           ),
+         ],
+@@ -406,7 +406,7 @@ class _EnhancePanel extends StatelessWidget {
+                 textAlign: TextAlign.end,
+                 style: Theme.of(
+                   context,
+-                ).textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w800),
++                ).textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w600),
+               ),
+             ),
+           ],
+@@ -509,7 +509,7 @@ class _UnsupportedView extends StatelessWidget {
+               '当前平台暂不支持音效调节',
+               style: Theme.of(
+                 context,
+-              ).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w900),
++              ).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
+             ),
+             const SizedBox(height: 8),
+             Text(
+diff --git a/lib/ui/widgets/mini_player.dart b/lib/ui/widgets/mini_player.dart
+index 8cef88c..aa43926 100644
+--- a/lib/ui/widgets/mini_player.dart
++++ b/lib/ui/widgets/mini_player.dart
+@@ -64,9 +64,8 @@ class MiniPlayer extends StatelessWidget {
+         }
+ 
+         final colorScheme = Theme.of(context).colorScheme;
+-        final isDark = Theme.of(context).brightness == Brightness.dark;
+-        final inverseFill = isDark ? Colors.white : const Color(0xFF111216);
+-        final inverseInk = isDark ? const Color(0xFF111216) : Colors.white;
++        final inverseFill = colorScheme.primary;
++        final inverseInk = Colors.white;
+         final openPlayer = onOpenPlayer ?? () => _openPlayerByRoute(context);
+ 
+         return Align(
+@@ -78,14 +77,14 @@ class MiniPlayer extends StatelessWidget {
+               child: RepaintBoundary(
+                 child: Container(
+                   decoration: BoxDecoration(
+-                    borderRadius: BorderRadius.circular(AppRadius.pill),
++                    borderRadius: BorderRadius.circular(AppRadius.xl),
+                     boxShadow: AppShadow.floating,
+                   ),
+                   child: Material(
+-                    color: colorScheme.surface.withValues(alpha: .96),
++                    color: colorScheme.surface.withValues(alpha: .97),
+                     surfaceTintColor: Colors.transparent,
+-                    shape: StadiumBorder(
+-                      side: BorderSide(color: colorScheme.outlineVariant),
++                    shape: RoundedRectangleBorder(
++                      borderRadius: BorderRadius.circular(AppRadius.xl),
+                     ),
+                     clipBehavior: Clip.antiAlias,
+                     child: InkWell(
+@@ -105,7 +104,7 @@ class MiniPlayer extends StatelessWidget {
+                                   SongArtwork(
+                                     song: song,
+                                     size: 50,
+-                                    borderRadius: 12,
++                                    borderRadius: 14,
+                                   ),
+                                   const SizedBox(width: 12),
+                                   Expanded(
+@@ -237,7 +236,7 @@ class MiniPlayer extends StatelessWidget {
+                                       child: LinearProgressIndicator(
+                                         minHeight: 2,
+                                         value: progress,
+-                                        color: colorScheme.onSurface,
++                                        color: colorScheme.primary,
+                                         backgroundColor:
+                                             colorScheme.outlineVariant,
+                                       ),
+diff --git a/lib/ui/widgets/playback_speed_sheet.dart b/lib/ui/widgets/playback_speed_sheet.dart
+index c57284f..9de6807 100644
+--- a/lib/ui/widgets/playback_speed_sheet.dart
++++ b/lib/ui/widgets/playback_speed_sheet.dart
+@@ -80,7 +80,7 @@ class _PlaybackSpeedSheetState extends State<_PlaybackSpeedSheet> {
+               '倍速播放',
+               style: Theme.of(
+                 context,
+-              ).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w900),
++              ).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w700),
+             ),
+             const SizedBox(height: 4),
+             Text(
+@@ -95,7 +95,7 @@ class _PlaybackSpeedSheetState extends State<_PlaybackSpeedSheet> {
+               child: Text(
+                 _formatSpeed(_speed),
+                 style: Theme.of(context).textTheme.headlineMedium?.copyWith(
+-                  fontWeight: FontWeight.w900,
++                  fontWeight: FontWeight.w700,
+                   color: _speed == 1.0
+                       ? colorScheme.onSurface
+                       : colorScheme.primary,
+@@ -164,7 +164,7 @@ class _PlaybackSpeedSheetState extends State<_PlaybackSpeedSheet> {
+     final colorScheme = Theme.of(context).colorScheme;
+     return Theme.of(context).textTheme.bodySmall?.copyWith(
+       color: active ? colorScheme.primary : colorScheme.onSurfaceVariant,
+-      fontWeight: active ? FontWeight.w800 : FontWeight.w500,
++      fontWeight: active ? FontWeight.w600 : FontWeight.w500,
+     );
+   }
+ }
+diff --git a/lib/ui/widgets/player_queue_view.dart b/lib/ui/widgets/player_queue_view.dart
+index d054b67..40e9777 100644
+--- a/lib/ui/widgets/player_queue_view.dart
++++ b/lib/ui/widgets/player_queue_view.dart
+@@ -69,7 +69,7 @@ class _PlayerQueueViewState extends State<PlayerQueueView> {
+                           maxLines: 1,
+                           overflow: TextOverflow.ellipsis,
+                           style: Theme.of(context).textTheme.titleMedium
+-                              ?.copyWith(fontWeight: FontWeight.w800),
++                              ?.copyWith(fontWeight: FontWeight.w600),
+                         ),
+                         const SizedBox(height: 3),
+                         Text(
+diff --git a/lib/ui/widgets/settings_tiles.dart b/lib/ui/widgets/settings_tiles.dart
+index 30aa09c..85c6fc8 100644
+--- a/lib/ui/widgets/settings_tiles.dart
++++ b/lib/ui/widgets/settings_tiles.dart
+@@ -1,6 +1,5 @@
+ import 'package:flutter/material.dart';
+ 
+-import '../design_tokens.dart';
+ import 'app_section.dart';
+ 
+ /// 设置页分区标题。
+@@ -26,9 +25,9 @@ class SettingsCard extends StatelessWidget {
+ 
+   @override
+   Widget build(BuildContext context) {
+-    final radius = BorderRadius.circular(AppRadius.lg);
++    final radius = BorderRadius.circular(20);
+     return AppPanel(
+-      borderRadius: AppRadius.lg,
++      borderRadius: 20,
+       padding: EdgeInsets.zero,
+       child: ClipRRect(
+         borderRadius: radius,
+@@ -68,9 +67,9 @@ class SettingsTile extends StatelessWidget {
+       child: InkWell(
+         onTap: onTap,
+         child: ConstrainedBox(
+-          constraints: const BoxConstraints(minHeight: 59),
++          constraints: const BoxConstraints(minHeight: 56),
+           child: Padding(
+-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
++            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+             child: Row(
+               children: [
+                 SettingsIcon(
+@@ -78,7 +77,7 @@ class SettingsTile extends StatelessWidget {
+                   color: effectiveIconColor,
+                   loading: loading,
+                 ),
+-                const SizedBox(width: 12),
++                const SizedBox(width: 14),
+                 Expanded(
+                   child: Column(
+                     crossAxisAlignment: CrossAxisAlignment.start,
+@@ -88,9 +87,10 @@ class SettingsTile extends StatelessWidget {
+                         title,
+                         maxLines: 1,
+                         overflow: TextOverflow.ellipsis,
+-                        style: Theme.of(context).textTheme.bodyMedium?.copyWith(
++                        style: Theme.of(context).textTheme.bodyLarge?.copyWith(
++                          fontSize: 16,
+                           color: titleColor,
+-                          fontWeight: FontWeight.w700,
++                          fontWeight: FontWeight.w500,
+                         ),
+                       ),
+                       if (subtitle != null) ...[
+@@ -113,8 +113,8 @@ class SettingsTile extends StatelessWidget {
+                   const SizedBox(width: 8),
+                   Icon(
+                     Icons.chevron_right_rounded,
+-                    size: 18,
+-                    color: colorScheme.outline,
++                    size: 20,
++                    color: colorScheme.onSurfaceVariant.withValues(alpha: .6),
+                   ),
+                 ],
+               ],
+@@ -149,13 +149,13 @@ class SettingsSwitchTile extends StatelessWidget {
+   Widget build(BuildContext context) {
+     final colorScheme = Theme.of(context).colorScheme;
+     return ConstrainedBox(
+-      constraints: const BoxConstraints(minHeight: 59),
++      constraints: const BoxConstraints(minHeight: 56),
+       child: Padding(
+-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
++        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+         child: Row(
+           children: [
+             SettingsIcon(icon: icon, color: iconColor ?? colorScheme.primary),
+-            const SizedBox(width: 12),
++            const SizedBox(width: 14),
+             Expanded(
+               child: Column(
+                 crossAxisAlignment: CrossAxisAlignment.start,
+@@ -165,8 +165,9 @@ class SettingsSwitchTile extends StatelessWidget {
+                     title,
+                     maxLines: 1,
+                     overflow: TextOverflow.ellipsis,
+-                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+-                      fontWeight: FontWeight.w700,
++                    style: Theme.of(context).textTheme.bodyLarge?.copyWith(
++                      fontSize: 16,
++                      fontWeight: FontWeight.w500,
+                     ),
+                   ),
+                   if (subtitle != null) ...[
+@@ -193,7 +194,7 @@ class SettingsSwitchTile extends StatelessWidget {
+   }
+ }
+ 
+-/// 设置条目前的圆角图标底座。
++/// 设置条目前的图标底座：澎湃设置同款实色圆角方块 + 白图标。
+ class SettingsIcon extends StatelessWidget {
+   const SettingsIcon({
+     super.key,
+@@ -209,19 +210,22 @@ class SettingsIcon extends StatelessWidget {
+   @override
+   Widget build(BuildContext context) {
+     return Container(
+-      width: 36,
+-      height: 36,
++      width: 32,
++      height: 32,
+       decoration: BoxDecoration(
+-        color: color.withValues(alpha: .10),
+-        borderRadius: BorderRadius.circular(11),
++        color: color,
++        borderRadius: BorderRadius.circular(9),
+       ),
+       alignment: Alignment.center,
+       child: loading
+-          ? SizedBox.square(
+-              dimension: 18,
+-              child: CircularProgressIndicator(strokeWidth: 2.1, color: color),
++          ? const SizedBox.square(
++              dimension: 16,
++              child: CircularProgressIndicator(
++                strokeWidth: 2.1,
++                color: Colors.white,
++              ),
+             )
+-          : Icon(icon, size: 19, color: color),
++          : Icon(icon, size: 18, color: Colors.white),
+     );
+   }
+ }
+@@ -235,7 +239,7 @@ class SettingsDivider extends StatelessWidget {
+     return Divider(
+       height: 1,
+       indent: 62,
+-      endIndent: 14,
++      endIndent: 16,
+       color: Theme.of(context).colorScheme.outlineVariant.withValues(alpha: .7),
+     );
+   }
+diff --git a/lib/ui/widgets/sleep_timer_sheet.dart b/lib/ui/widgets/sleep_timer_sheet.dart
+index cbd9acb..ebe9980 100644
+--- a/lib/ui/widgets/sleep_timer_sheet.dart
++++ b/lib/ui/widgets/sleep_timer_sheet.dart
+@@ -85,7 +85,7 @@ class _SleepTimerSheetState extends State<_SleepTimerSheet> {
+                 Text(
+                   '定时播放',
+                   style: Theme.of(context).textTheme.titleMedium?.copyWith(
+-                    fontWeight: FontWeight.w800,
++                    fontWeight: FontWeight.w600,
+                   ),
+                 ),
+                 const Spacer(),
+diff --git a/lib/ui/widgets/song_action_sheets.dart b/lib/ui/widgets/song_action_sheets.dart
+index 1651c89..8925419 100644
+--- a/lib/ui/widgets/song_action_sheets.dart
++++ b/lib/ui/widgets/song_action_sheets.dart
+@@ -109,7 +109,7 @@ Future<void> showSongActionSheet({
+                             maxLines: 1,
+                             overflow: TextOverflow.ellipsis,
+                             style: Theme.of(sheetContext).textTheme.titleMedium
+-                                ?.copyWith(fontWeight: FontWeight.w800),
++                                ?.copyWith(fontWeight: FontWeight.w600),
+                           ),
+                           const SizedBox(height: 3),
+                           Text(
+@@ -284,7 +284,7 @@ Future<void> showAddToPlaylistSheet({
+                 '添加到歌单',
+                 style: Theme.of(
+                   sheetContext,
+-                ).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w900),
++                ).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w700),
+               ),
+               const SizedBox(height: 12),
+               if (playlists.isEmpty)
+@@ -418,7 +418,7 @@ Widget _buildCarActionDialogContent(
+                       maxLines: 1,
+                       overflow: TextOverflow.ellipsis,
+                       style: Theme.of(context).textTheme.titleMedium?.copyWith(
+-                        fontWeight: FontWeight.w900,
++                        fontWeight: FontWeight.w700,
+                       ),
+                     ),
+                     Text(
 diff --git a/lib/ui/widgets/status_bar_scrim.dart b/lib/ui/widgets/status_bar_scrim.dart
 new file mode 100644
-index 0000000..b4871de
+index 0000000..5446b10
 --- /dev/null
 +++ b/lib/ui/widgets/status_bar_scrim.dart
-@@ -0,0 +1,41 @@
+@@ -0,0 +1,46 @@
 +import 'package:flutter/material.dart';
 +
 +/// 状态栏渐变遮罩：内容滚动到透明状态栏下方时，
@@ -273,7 +1923,7 @@ index 0000000..b4871de
 +    final topInset = MediaQuery.paddingOf(context).top;
 +    if (topInset <= 0) return const SizedBox.shrink();
 +    final isDark = Theme.of(context).brightness == Brightness.dark;
-+    final base = isDark ? const Color(0xFF050506) : const Color(0xFFF7F8FA);
++    final base = isDark ? Colors.black : const Color(0xFFF5F5F7);
 +    final height = topInset + fadeExtent;
 +    return IgnorePointer(
 +      child: SizedBox(
@@ -290,7 +1940,12 @@ index 0000000..b4871de
 +                base.withValues(alpha: .28),
 +                base.withValues(alpha: 0),
 +              ],
-+              stops: [0, topInset / height, (topInset + fadeExtent * .6) / height, 1],
++              stops: [
++                0,
++                topInset / height,
++                (topInset + fadeExtent * .6) / height,
++                1,
++              ],
 +            ),
 +          ),
 +        ),
@@ -298,74 +1953,3 @@ index 0000000..b4871de
 +    );
 +  }
 +}
-diff --git a/lib/services/music_audio_handler.dart b/lib/services/music_audio_handler.dart
-index 28d7059..16c96c8 100644
---- a/lib/services/music_audio_handler.dart
-+++ b/lib/services/music_audio_handler.dart
-@@ -481,9 +481,13 @@ class MusicAudioHandler extends BaseAudioHandler
- 
-   Future<void> _play(PlayOrigin origin, {required bool internal}) async {
-     await _gateReady?.call();
-+    // 锁屏/通知栏/耳机键的 PLAY 是用户显式操作：先清暂停挂起，
-+    // 并按 userTap 过闸门。否则暂停后焦点被记为永久丢失，
-+    // systemMedia 会被闸门 deny，表现为锁屏只能暂停不能播放。
-+    if (!internal) _onPlay?.call();
-     final gate = _gateDecide;
-     if (gate != null) {
--      final decision = gate(origin);
-+      final decision = gate(internal ? origin : PlayOrigin.userTap);
-       if (decision != PlayDecision.allow) {
-         debugPrint(
-           '[KA Music][gate] handler.play(${origin.name}) -> ${decision.name}',
-@@ -491,7 +495,6 @@ class MusicAudioHandler extends BaseAudioHandler
-         return;
-       }
-     }
--    if (!internal && origin == PlayOrigin.userTap) _onPlay?.call();
-     final sessionId = ++_playSessionId;
-     Object? lastError;
-
- 
-diff --git a/lib/controllers/player_controller.dart b/lib/controllers/player_controller.dart
-index 04462d1..17fe55c 100644
---- a/lib/controllers/player_controller.dart
-+++ b/lib/controllers/player_controller.dart
-@@ -2349,6 +2349,9 @@ class PlayerController extends ChangeNotifier {
-     // 清除断连/用户暂停挂起；焦点阶段若被永久抢占，由随后
-     // handler.play 内的 setActive(true) 重新申请并恢复。
-     _guard.recordUserPlay();
-+    // 锁屏暂停后焦点可能被记为 transient/permanent，外部 PLAY
-+    // 若不清焦点会被闸门 defer/deny 且无人重试，表现为按播放没反应。
-+    _guard.clearFocus();
-     _restoreDuckedVolume();
-     _persistDisconnectPause(false);
-   }
-diff --git a/lib/services/music_audio_handler.dart b/lib/services/music_audio_handler.dart
---- a/lib/services/music_audio_handler.dart
-+++ b/lib/services/music_audio_handler.dart
-@@ -569,6 +572,25 @@ class MusicAudioHandler extends BaseAudioHandler
-     }
-   }
- 
-+  /// 锁屏/媒体中心播放键走 MediaButton click，默认实现按
-+  /// playbackState.playing 判断方向，状态滞后时会误判为暂停。
-+  /// 这里直接按引擎真实状态切换。
-+  @override
-+  Future<void> click([MediaButton button = MediaButton.media]) async {
-+    switch (button) {
-+      case MediaButton.media:
-+        if (audioPlayer.playing) {
-+          await pause();
-+        } else {
-+          await play();
-+        }
-+      case MediaButton.next:
-+        await skipToNext();
-+      case MediaButton.previous:
-+        await skipToPrevious();
-+    }
-+  }
-+
-   @override
-   Future<void> pause({bool userInitiated = true}) async {
-     if (userInitiated) _onPause?.call();
